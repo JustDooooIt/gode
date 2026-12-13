@@ -7,6 +7,7 @@
 #include "script/typescript_script.h"
 #include <v8-isolate.h>
 #include <v8-locker.h>
+#include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/gdextension_interface_loader.hpp>
@@ -14,6 +15,7 @@
 #include <godot_cpp/templates/hash_set.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+#include <algorithm>
 #include <exception>
 #include <vector>
 
@@ -321,6 +323,7 @@ String TypeScriptScript::_get_source_code() const {
 }
 
 Error TypeScriptScript::reload_source_code(const String &p_code, bool p_keep_state, bool p_force_dirty) {
+	const bool initial_load = !source_code_loaded;
 	const bool source_changed = !source_code_loaded || source_code != p_code;
 	source_code_loaded = true;
 	if (source_changed) {
@@ -332,6 +335,10 @@ Error TypeScriptScript::reload_source_code(const String &p_code, bool p_keep_sta
 	if (!source_changed && !p_force_dirty && !is_dirty) {
 		return is_valid ? Error::OK : Error::ERR_INVALID_PARAMETER;
 	}
+	// A loader-created script does not have an owning Ref until _load returns.
+	if (initial_load && instances.is_empty() && placeholder_instances.is_empty()) {
+		return compile() ? Error::OK : Error::ERR_INVALID_PARAMETER;
+	}
 	return _reload(p_keep_state);
 }
 
@@ -339,30 +346,132 @@ void TypeScriptScript::_set_source_code(const String &p_code) {
 	reload_source_code(p_code, true);
 }
 
+// Capture the entire batch before a constructor or inspector callback can
+// create a derived instance, free an owner or request another script's metadata.
+struct TypeScriptScript::ReloadState {
+	Vector<PropertyInfo> properties;
+	HashMap<StringName, StringName> schemas;
+	std::vector<ObjectID> owners;
+
+	explicit ReloadState(const TypeScriptScript &p_script) :
+			properties(p_script.property_list), schemas(p_script.interface_array_schemas) {
+		owners.reserve(p_script.instances.size() + p_script.placeholder_instances.size());
+		for (ScriptInstance *instance : p_script.instances) {
+			owners.emplace_back(instance->get_owner()->get_instance_id());
+		}
+		for (ScriptInstance *instance : p_script.placeholder_instances) {
+			owners.emplace_back(instance->get_owner()->get_instance_id());
+		}
+	}
+};
+
 Error TypeScriptScript::_reload(bool p_keep_state) {
+	if (!is_dirty) {
+		return reload_instances(ReloadState(*this), p_keep_state);
+	}
+	return reload_batch(Array::make(this), p_keep_state, false);
+}
+
+Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, bool p_from_disk) {
+	HashSet<TypeScriptScript *> roots;
+	for (int64_t i = 0; i < p_scripts.size(); i++) {
+		Ref<TypeScriptScript> script = p_scripts[i];
+		if (script.is_null() || roots.has(script.ptr())) {
+			continue;
+		}
+		roots.insert(script.ptr());
+		if (p_from_disk && !script->get_path().is_empty()) {
+			String code = FileAccess::get_file_as_string(script->get_path());
+			if (FileAccess::get_open_error() == OK) {
+				script->source_code = code;
+				script->source_code_loaded = true;
+			}
+		}
+	}
+
+	// Snapshot the old graph before compilation or user constructors can change it.
+	// Each live script appears only once even when both parent and child were requested.
+	struct Pending {
+		Ref<TypeScriptScript> script;
+		int depth;
+		ReloadState previous;
+	};
+	std::vector<Pending> batch;
+	for (TypeScriptScript *script : live_scripts) {
+		int depth = 0;
+		bool affected = false;
+		for (TypeScriptScript *base = script; base; base = base->imported_base.ptr()) {
+			affected |= roots.has(base);
+			++depth;
+		}
+		if (affected) {
+			batch.push_back({ Ref<TypeScriptScript>(script), depth, ReloadState(*script) });
+			script->is_dirty = true;
+		}
+	}
+	std::stable_sort(batch.begin(), batch.end(), [](const Pending &a, const Pending &b) {
+		return a.depth < b.depth;
+	});
+
+	Error result = OK;
+	for (const Pending &pending : batch) {
+		Error err = pending.script->reload_instances(pending.previous, p_keep_state);
+		if (err != OK) {
+			result = err;
+		}
+	}
+	return result;
+}
+
+Error TypeScriptScript::reload_instances(const ReloadState &p_previous, bool p_keep_state) {
+	const auto &old_list = p_previous.properties;
+	const auto &old_schemas = p_previous.schemas;
 	if (!compile()) {
 		return Error::ERR_INVALID_PARAMETER;
 	}
 
-	// Constructors can add same-script instances or destroy other owners while
-	// reloading. Keep owner IDs instead of iterating the mutable instance set or
-	// retaining ScriptInstance pointers across calls into user code.
-	std::vector<ObjectID> owners;
-	owners.reserve(instances.size());
-	for (ScriptInstance *instance : instances) {
-		if (instance && instance->get_owner()) {
-			owners.push_back(ObjectID(instance->get_owner()->get_instance_id()));
+	// Compare the declarations, not coerced JS values. A hint such as a slider
+	// range may change without changing the type of a stored value.
+	HashSet<StringName> keep;
+	bool changed = old_list.size() != property_list.size();
+	for (int64_t i = 0; i < old_list.size(); ++i) {
+		const PropertyInfo &old = old_list[i];
+		if (!changed) {
+			const PropertyInfo &now = property_list[i];
+			changed = old.name != now.name || old.type != now.type || old.usage != now.usage ||
+					old.class_name != now.class_name || old.hint != now.hint || old.hint_string != now.hint_string;
 		}
+		if (!p_keep_state || (old.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_SUBGROUP))) {
+			continue;
+		}
+		const PropertyInfo *now = properties.getptr(old.name);
+		if (!now || old.type != now->type || old.class_name != now->class_name) {
+			continue;
+		}
+		if ((old.type == Variant::ARRAY || old.type == Variant::DICTIONARY) &&
+				(old.hint != now->hint || old.hint_string != now->hint_string ||
+						old_schemas.has(old.name) != interface_array_schemas.has(old.name) ||
+						(old_schemas.has(old.name) && old_schemas[old.name] != interface_array_schemas[old.name]))) {
+			continue;
+		}
+		keep.insert(old.name);
 	}
-	for (ObjectID owner_id : owners) {
+
+	for (ObjectID owner_id : p_previous.owners) {
 		Object *owner = ObjectDB::get_instance(owner_id);
 		if (!owner) {
 			continue;
 		}
 		ScriptInstance *instance = static_cast<ScriptInstance *>(gdextension_interface::object_get_script_instance(
 				owner->_owner, TypeScriptLanguage::get_singleton()->_owner));
-		if (instance && instances.has(instance) && !instance->is_placeholder()) {
-			instance->reload(p_keep_state);
+		if (!instance || (!instances.has(instance) && !placeholder_instances.has(instance))) {
+			continue;
+		}
+		instance->reload(keep);
+		if (changed && (instances.has(instance) || placeholder_instances.has(instance))) {
+			if (Object *current = ObjectDB::get_instance(owner_id)) {
+				current->notify_property_list_changed();
+			}
 		}
 	}
 
@@ -497,8 +606,8 @@ TypedArray<Dictionary> TypeScriptScript::_get_script_method_list() const {
 TypedArray<Dictionary> TypeScriptScript::_get_script_property_list() const {
 	compile();
 	TypedArray<Dictionary> list;
-	for (const KeyValue<StringName, PropertyInfo> &kv : properties) {
-		const PropertyInfo &pi = kv.value;
+	// Group and subgroup markers exist only in the ordered list.
+	for (const PropertyInfo &pi : property_list) {
 		Dictionary d;
 		d["name"] = String(pi.name);
 		d["class_name"] = String(pi.class_name);

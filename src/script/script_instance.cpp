@@ -275,8 +275,15 @@ bool ScriptInstance::is_runtime_instance_valid() const {
 	return placeholder || !js_instance.IsEmpty();
 }
 
-void ScriptInstance::reload(bool p_keep_state) {
+void ScriptInstance::reload(const HashSet<StringName> &p_keep) {
 	if (placeholder) {
+		HashMap<StringName, Variant> retained;
+		for (const StringName &name : p_keep) {
+			if (const Variant *value = placeholder_properties.getptr(name)) {
+				retained[name] = *value;
+			}
+		}
+		placeholder_properties = retained;
 		return;
 	}
 
@@ -300,11 +307,11 @@ void ScriptInstance::reload(bool p_keep_state) {
 		v8::Local<v8::Context> context = NodeRuntime::node_context.Get(NodeRuntime::isolate);
 		v8::Context::Scope context_scope(context);
 
-		if (p_keep_state && !js_instance.IsEmpty()) {
-			for (const KeyValue<StringName, PropertyInfo> &E : script->get_exported_properties()) {
+		if (!js_instance.IsEmpty()) {
+			for (const StringName &name : p_keep) {
 				Variant value;
-				if (get(E.key, value)) {
-					old_state[E.key] = value;
+				if (get(name, value)) {
+					old_state[name] = value;
 				}
 			}
 		}
@@ -356,7 +363,7 @@ void ScriptInstance::reload(bool p_keep_state) {
 		return;
 	}
 
-	if (p_keep_state) {
+	if (!old_state.is_empty()) {
 		for (const KeyValue<StringName, Variant> &E : old_state) {
 			std::string key = String(E.key).utf8().get_data();
 			size_t sep = key.find("::");

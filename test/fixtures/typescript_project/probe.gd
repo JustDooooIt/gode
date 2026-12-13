@@ -32,6 +32,62 @@ func has_error(result: Dictionary, code: int) -> bool:
 			return true
 	return false
 
+func verify_inherited_reload(tool: bool) -> void:
+	var folder := "res://scripts/reload_%s/" % str(tool)
+	var annotation := "@Tool\n" if tool else ""
+	var common := "import { Node } from 'godot';\n" + annotation + "export default class ReloadBase extends Node {\n    @Export() kept: number = 1;\n"
+	var flat := common + "    @Export() left_hand: string = 'old';\n    @Export() changed: number = 2;\n}"
+	var grouped := """interface Options { hand: string; nested: Details }
+interface Details { enabled: boolean }
+""" + common + """    @Export() left: Options = {hand: 'new', nested: {enabled: true}};
+    @Export() changed: string = 'default';
+}"""
+	write_file(folder + "base.ts", flat)
+	write_file(folder + "middle.ts", "import Base from './base';\n" + annotation + "export default class Middle extends Base {}")
+	write_file(folder + "leaf.ts", "import Middle from './middle';\n" + annotation + "export default class Leaf extends Middle { @Export() own: number = 7; @Export() Options: string = 'member'; }")
+	config([folder.trim_prefix("res://") + "*.ts"])
+	var leaf: Script = load(folder + "leaf.ts")
+	var base: Script = load(folder + "base.ts")
+	var node := Node.new()
+	node.set_script(leaf)
+	node.set("Options", "retained")
+	node.set("kept", 13)
+	node.set("changed", 42)
+	node.set("left_hand", "edited")
+	var notifications := [0]
+	node.property_list_changed.connect(func(): notifications[0] += 1)
+	write_file(folder + "base.ts", grouped)
+	base.source_code = grouped
+	var names: Array = []
+	var groups: Array = []
+	var instance_rows := node.get_property_list()
+	for row in leaf.get_script_property_list():
+		names.append(str(row.name))
+		var found := false
+		for actual in instance_rows:
+			if actual.name == row.name and actual.usage == row.usage and actual.hint_string == row.hint_string:
+				found = true
+				break
+		check(found, "Instance is missing script row " + str(row.name))
+		if row.usage & (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_SUBGROUP):
+			groups.append(str(row.name))
+		if row.name == &"Options" and row.usage & PROPERTY_USAGE_GROUP:
+			check(row.usage == PROPERTY_USAGE_GROUP and row.hint_string == "left::", "Missing inherited group prefix")
+		if row.name == &"Details":
+			check(row.usage == PROPERTY_USAGE_SUBGROUP and row.hint_string == "left::nested::", "Missing inherited subgroup prefix")
+	check(groups == ["Options", "Details"], "Group markers are missing or duplicated")
+	check(names == ["own", "Options", "kept", "Options", "left::hand", "Details", "left::nested::enabled", "changed"], "Wrong inherited order: " + str(names))
+	check(notifications[0] == 1, "Expected one property list notification on group insertion")
+	check(is_same(node.get("Options"), "retained"), "Group shadowed an exported member")
+	check(node.get("kept") == 13, "Compatible property lost its value")
+	check(is_same(node.get("changed"), "default"), "Incompatible property did not use the new default")
+	check(is_same(node.get("left::hand"), "new"), "Renamed property did not use the new default")
+	write_file(folder + "base.ts", flat)
+	base.source_code = flat
+	check(notifications[0] == 2, "Missing notification on group removal")
+	check(is_same(node.get("left_hand"), "old") and typeof(node.get("changed")) in [TYPE_INT, TYPE_FLOAT] and node.get("changed") == 2, "Removed group left stale values")
+	node.free()
+
 func run_tests() -> void:
 	write_file("res://.gdignore", "")
 	write_file("res://scripts/main.ts", "export const value = 1;")
@@ -137,6 +193,8 @@ func run_tests() -> void:
 	result = compile_project()
 	check(result.get("ok", false) and not result.get("cached", false), "Changed package declarations did not invalidate the cache")
 
+	verify_inherited_reload(true)
+	verify_inherited_reload(false)
 	if not failed:
 		print("[GodeProjectCompilerTest] passed")
 	quit(1 if failed else 0)

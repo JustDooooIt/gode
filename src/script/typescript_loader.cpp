@@ -698,6 +698,7 @@ void TypeScriptLoader::reload_cached_scripts() {
 		cached_scripts.push_back({ String(E.key), E.value });
 	}
 
+	Array batch;
 	for (const auto &cached_script : cached_scripts) {
 		Object *object = ObjectDB::get_instance(cached_script.second);
 		TypeScriptScript *script = Object::cast_to<TypeScriptScript>(object);
@@ -705,14 +706,9 @@ void TypeScriptLoader::reload_cached_scripts() {
 			scripts.erase(StringName(cached_script.first));
 			continue;
 		}
-		Ref<TypeScriptScript> script_ref(script);
-
-		String source_code = FileAccess::get_file_as_string(cached_script.first);
-		if (FileAccess::get_open_error() != OK) {
-			source_code = script_ref->_get_source_code();
-		}
-		script_ref->reload_source_code(source_code, true, true);
+		batch.push_back(script);
 	}
+	TypeScriptScript::reload_batch(batch, true, true);
 }
 
 PackedStringArray TypeScriptLoader::_get_recognized_extensions() const {

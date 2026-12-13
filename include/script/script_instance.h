@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/core/defs.hpp>
 #include <godot_cpp/templates/hash_map.hpp>
+#include <godot_cpp/templates/hash_set.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/string_name.hpp>
 #include <godot_cpp/variant/variant.hpp>
@@ -65,7 +66,7 @@ public:
 	bool property_get_revert(const godot::StringName &p_name, godot::Variant &r_ret) const;
 	void get_property_state(GDExtensionScriptInstancePropertyStateAdd p_add_func, void *p_userdata) const;
 
-	void reload(bool p_keep_state);
+	void reload(const godot::HashSet<godot::StringName> &p_keep);
 
 	void get_property_list(const GDExtensionPropertyInfo *&r_list, uint32_t &r_count) const;
 	void free_property_list(const GDExtensionPropertyInfo *p_list) const;
