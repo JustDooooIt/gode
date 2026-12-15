@@ -734,7 +734,50 @@ std::string commonjs_bootstrap_script() {
 }
 
 std::string esm_bootstrap_script() {
-	return "(function() {"
+	return R"GODE(
+(function() {
+const native = Symbol.for('__gode.cpp_binding__');
+function lineage(ctor) {
+  const chain = [];
+  while (ctor?.prototype && !Object.hasOwn(ctor.prototype, native)) {
+    chain.push(ctor);
+    ctor = Object.getPrototypeOf(ctor);
+  }
+  if (!chain.length || !ctor?.prototype) throw Error('Missing Gode native base');
+  return {chain, nativeBase: ctor};
+}
+
+// ObjectWrap always binds its newly allocated receiver. Intercept just the
+// native super() call so all derived initializers run on the existing wrapper.
+function reconstruct(ctor, receiver, owner) {
+  const {chain, nativeBase} = lineage(ctor);
+  const base = chain.at(-1);
+  const previous = Object.getPrototypeOf(receiver);
+  let consumed = false;
+  const bridge = new Proxy(nativeBase, {
+    construct(target, args, newTarget) {
+      if (consumed || newTarget !== ctor) return Reflect.construct(target, args, newTarget);
+      consumed = true;
+      Object.setPrototypeOf(base, nativeBase);
+      return receiver;
+    }
+  });
+  Object.setPrototypeOf(base, bridge);
+  try {
+    Object.setPrototypeOf(receiver, ctor.prototype);
+    if (new ctor(owner) !== receiver || !consumed) throw Error('Constructor replaced the Gode wrapper');
+    return receiver;
+  } catch (error) {
+    Object.setPrototypeOf(receiver, previous);
+    throw error;
+  } finally {
+    Object.setPrototypeOf(base, nativeBase);
+  }
+}
+global.__gode_reload = {reconstruct};
+})();
+)GODE"
+           "(function() {"
 		   "const vm = require('vm');"
 		   "const fs = require('fs');"
 		   "const path = require('path');"
