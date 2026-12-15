@@ -543,6 +543,25 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 				break;
 			}
 		}
+		// The candidate may have changed its base since the initial snapshot.
+		if (ok) {
+			for (auto i : members) {
+				int depth = 0;
+				HashSet<TypeScriptScript *> seen;
+				for (auto *base = batch[i].script.ptr(); base; base = base->imported_base.ptr()) {
+					if (seen.has(base)) {
+						ok = false;
+						break;
+					}
+					seen.insert(base);
+					++depth;
+				}
+				batch[i].depth = depth;
+			}
+			std::stable_sort(members.begin(), members.end(), [&](uint32_t a, uint32_t b) {
+				return batch[a].depth < batch[b].depth;
+			});
+		}
 		bool captured = false;
 		if (ok) {
 			// A constructor can modify another instance before its turn.
@@ -607,16 +626,18 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 			}
 			runtime.Get("finish").As<Napi::Function>().Call({ Napi::Boolean::New(env, ok) });
 		})) return FAILED;
-		if (ok) {
-			for (auto i : members) {
-				auto &state = batch[i].previous;
-				if (!state.notify) continue;
-				for (ObjectID id : state.owners) {
-					if (state.resolve(id)) {
-						Object *current = ObjectDB::get_instance(id);
-						current->notify_property_list_changed();
-					}
-				}
+		if (!ok) {
+			for (auto i : members) batch[i].previous.notify = false;
+		}
+	}
+	// Inspector callbacks can request a new batch. Publish after the last group.
+	for (auto &pending : batch) {
+		auto &state = pending.previous;
+		if (!state.notify) continue;
+		for (ObjectID id : state.owners) {
+			if (state.resolve(id)) {
+				Object *current = ObjectDB::get_instance(id);
+				current->notify_property_list_changed();
 			}
 		}
 	}

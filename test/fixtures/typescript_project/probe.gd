@@ -153,6 +153,38 @@ export default class Recovery extends Node {
 	a.free()
 	b.free()
 
+func verify_linked_preflight() -> void:
+	var folder := "res://scripts/preflight/"
+	config(["scripts/preflight/*.ts"])
+	var base := """import { Node } from 'godot';
+export default class Parent extends Node {
+    version(): number { return 1; }
+}"""
+	var child := """import Parent from './parent';
+export default class Child extends Parent {}"""
+	var consumer := """import { Node } from 'godot';
+import { Parent } from './barrel';
+export default class Consumer extends Node {
+    version(): number { return Parent.prototype.version(); }
+}"""
+	write_file(folder + "parent.ts", base)
+	write_file(folder + "child.ts", child)
+	write_file(folder + "barrel.ts", "export {default as Parent} from './parent';")
+	write_file(folder + "consumer.ts", consumer)
+	var parent_script: Script = load(folder + "parent.ts")
+	var derived := Node.new()
+	var other := Node.new()
+	derived.set_script(load(folder + "child.ts"))
+	other.set_script(load(folder + "consumer.ts"))
+	write_file(folder + "parent.ts", base.replace("return 1", "return 2"))
+	write_file(folder + "child.ts", child.replace("{}", "{ #blocked = 1; }"))
+	check(parent_script.reload(true) != OK, "Private child did not pause its linked group")
+	check(derived.call("version") == 1 and other.call("version") == 1, "Partial linked update after failed preflight")
+	write_file(folder + "child.ts", child)
+	check(parent_script.reload(true) == OK and derived.call("version") == 2 and other.call("version") == 2, "Linked recovery missed a re-export consumer")
+	derived.free()
+	other.free()
+
 func verify_inherited_reload(tool: bool) -> void:
 	var folder := "res://scripts/reload_%s/" % str(tool)
 	var annotation := "@Tool\n" if tool else ""
@@ -317,6 +349,7 @@ func run_tests() -> void:
 	verify_module_reuse()
 	verify_live_identity()
 	verify_reload_failure()
+	verify_linked_preflight()
 	verify_inherited_reload(true)
 	verify_inherited_reload(false)
 	if not failed:

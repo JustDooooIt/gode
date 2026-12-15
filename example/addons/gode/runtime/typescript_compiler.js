@@ -939,8 +939,11 @@
 		const checker = program.getTypeChecker();
 		const result = new Map();
 		const unknown = Symbol();
+		// Bound expansion even for large branching or recursive project types.
+		let remaining;
 		function signature(type, stack = []) {
-			if (!type || stack.length > 16 || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown |
+			if (type?.isThisType) type = type.getConstraint();
+			if (--remaining < 0 || !type || stack.length > 16 || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown |
 					ts.TypeFlags.TypeParameter | ts.TypeFlags.Conditional | ts.TypeFlags.IndexedAccess)) throw unknown;
 			if (stack.includes(type)) return ["ref", stack.indexOf(type)];
 			const child = t => signature(t, [...stack, type]);
@@ -965,12 +968,16 @@
 		for (const node of file.statements) {
 			if (!ts.isClassDeclaration(node) || !isGodotScriptClass(ts, program, node)) continue;
 			const info = { owner: path + ":" + (node.name?.text || "default"), private: false, fields: [] };
-			for (const m of node.members) {
+			const members = node.members.flatMap(m => ts.isConstructorDeclaration(m) ?
+				m.parameters.filter(p => ts.isParameterPropertyDeclaration(p, m)) : [m]);
+			for (const m of members) {
 				if (m.modifiers?.some(x => x.kind === ts.SyntaxKind.StaticKeyword || x.kind === ts.SyntaxKind.DeclareKeyword)) continue;
 				if (m.name && ts.isPrivateIdentifier(m.name)) info.private = true;
-				if (!ts.isPropertyDeclaration(m) || !(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) continue;
+				if ((!ts.isPropertyDeclaration(m) && !ts.isParameter(m)) ||
+						!(ts.isIdentifier(m.name) || ts.isStringLiteral(m.name))) continue;
 				if (m.type && ts.isTypeReferenceNode(m.type) && m.type.typeName.text === "Signal" && !m.initializer) continue;
 				let shape = null;
+				remaining = 512;
 				try {
 					shape = JSON.stringify(signature(checker.getTypeAtLocation(m)));
 				} catch (error) {
@@ -1019,15 +1026,17 @@
 			}
 
 			function reloadMember(member, info) {
-				if (!tsApi.isPropertyDeclaration(member) || !member.initializer ||
-						member.modifiers?.some(x => x.kind === tsApi.SyntaxKind.StaticKeyword) ||
+				if (!tsApi.isPropertyDeclaration(member) ||
+						(!member.initializer && !transformContext.getCompilerOptions().useDefineForClassFields) ||
+						member.modifiers?.some(x => x.kind === tsApi.SyntaxKind.StaticKeyword ||
+							x.kind === tsApi.SyntaxKind.AbstractKeyword || x.kind === tsApi.SyntaxKind.DeclareKeyword) ||
 						!info.fields.some(([name]) => name === member.name.text)) return member;
 				const key = factory.createStringLiteral(member.name.text);
 				const runtime = factory.createPropertyAccessExpression(factory.createIdentifier("globalThis"), "__gode_reload");
 				const lookup = method => factory.createCallExpression(factory.createPropertyAccessExpression(runtime, method),
 					undefined, [factory.createThis(), key]);
 				const init = factory.createConditionalExpression(factory.createLogicalAnd(runtime, lookup("has")),
-					undefined, lookup("get"), undefined, member.initializer);
+					undefined, lookup("get"), undefined, member.initializer || factory.createVoidZero());
 				return factory.updatePropertyDeclaration(member, member.modifiers, member.name,
 					member.questionToken || member.exclamationToken, member.type, init);
 			}

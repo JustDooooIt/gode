@@ -429,6 +429,10 @@ class TypeScriptCompilerScriptTests(unittest.TestCase):
 			"""
 		)
 
+	def test_runtime_preserves_wrapper_identity_and_isolates_failed_groups(self):
+		subprocess.run(["node", "--experimental-vm-modules", "--expose-gc", str(ROOT / "test/hot_reload.cjs")],
+			cwd=ROOT, check=True, capture_output=True, text=True)
+
 	def test_reload_fields_follow_nested_type_only_dependencies(self):
 		self.run_compiler_fixture(r"""
 			const assert = require('node:assert/strict');

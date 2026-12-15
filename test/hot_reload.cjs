@@ -63,6 +63,7 @@ try {
     global.__gode_esm_source_cache.set(file('base'), sources.base);
     reload.finish(false);
     assert.equal(reload.source(file('base'), () => 'new'), 'export const x=1');
+    reload.plan(entries);
     assert.equal(reload.begin(0), false);
     assert.equal(reload.begin(1), true);
     const good = new Good();

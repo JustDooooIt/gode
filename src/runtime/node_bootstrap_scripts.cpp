@@ -792,7 +792,8 @@ function check(oldClass, nextClass) {
 const path = require('path'), vm = require('vm'), fs = require('fs');
 const blocked = new Set(), graph = new WeakMap(), rejected = new Map();
 const canonical = file => path.normalize(file.replace(/\?gode_gen=\d+$/, '')).replaceAll('\\', '/');
-const source = (file, fallback) => blocked.has(file) ? global.__gode_esm_source_cache.get(file) : fallback();
+const source = (file, fallback) => blocked.has(file) && global.__gode_esm_source_cache.has(file)
+  ? global.__gode_esm_source_cache.get(file) : fallback();
 let groups, active;
 function plan(entries) {
   if (active) throw Error('Nested script reload');
@@ -852,6 +853,7 @@ function plan(entries) {
 }
 function begin(index) {
   const group = groups[index];
+  groups[index] = undefined;
   // Include unchanged dependencies so fixing just an imported file permits a retry.
   for (const file of group.files) {
     const previous = rejected.get(file);
@@ -900,15 +902,15 @@ function restore(obj, id) {
   }
 }
 function migrate(ctor, obj, owner, keepState, exported, kept, id) {
-  const old = describe(active.undo.get(id).proto.constructor).fields;
-  const next = describe(ctor).fields;
   const record = active.undo.get(id);
   if (!record || record.obj !== obj) throw Error('Script receiver changed during reload');
   const {descriptors} = record;
+  const old = describe(record.proto.constructor).fields;
+  const next = describe(ctor).fields;
   const retained = new Map(), nested = [];
   const exports = new Set(exported), allowed = new Set(kept);
   for (const [name, shape] of old) {
-    if (!Object.hasOwn(obj, name)) continue;
+    if (!Object.hasOwn(descriptors, name)) continue;
     if (keepState && next.has(name)) {
       if (exports.has(name) ? allowed.has(name) : shape && shape === next.get(name)) {
         retained.set(name, descriptors[name].value);
