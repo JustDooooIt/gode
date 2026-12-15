@@ -774,7 +774,12 @@ function reconstruct(ctor, receiver, owner) {
     Object.setPrototypeOf(base, nativeBase);
   }
 }
-global.__gode_reload = {reconstruct};
+const values = new WeakMap();
+global.__gode_reload = {
+  reconstruct,
+  has: (obj, key) => values.get(obj)?.has(key),
+  get: (obj, key) => values.get(obj)?.get(key)
+};
 })();
 )GODE"
            "(function() {"
