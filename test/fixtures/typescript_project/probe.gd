@@ -108,6 +108,51 @@ export default class House extends Node {
 	check(script.reload(false) == OK and node.call("hard"), "Hard reload must reset fields on the same wrapper")
 	node.free()
 
+func verify_reload_failure() -> void:
+	var folder := "res://scripts/recovery/"
+	var path := folder + "root.ts"
+	var source := """import { Node } from 'godot';
+import { fail } from './dep';
+const saved = globalThis as any;
+saved.attempts ??= 0;
+export default class Recovery extends Node {
+    @Export() height = 10;
+    constructor() {
+        super();
+        if (fail && ++saved.attempts % 2 === 0) throw Error("injected constructor failure");
+    }
+    attempts(): number { return saved.attempts; }
+    version(): number { return 1; }
+}"""
+	config(["scripts/recovery/*.ts"])
+	write_file(folder + "dep.ts", "export const fail = false;")
+	write_file(path, source)
+	var script: Script = load(path)
+	var a := Node.new()
+	var b := Node.new()
+	for node in [a, b]:
+		node.set_script(script)
+		node.set("height", 71)
+	var next := source.replace("return 1;", "return 2;").replace("height = 10", "height = 20; @Export() added = 30")
+	write_file(path, next)
+	write_file(folder + "dep.ts", "export const fail = true;")
+	check(script.reload(false) != OK, "Throwing constructor reported success")
+	for node in [a, b]:
+		check(node.call("version") == 1 and node.get("height") == 71 and node.get("added") == null, "Incomplete rollback")
+	check(script.reload(false) != OK and a.call("attempts") == 2, "Repeated the failed candidate")
+	write_file(folder + "dep.ts", "export const fail = false;")
+	check(script.reload(true) == OK and a.call("version") == 2 and b.get("added") == 30, "Dependency repair did not recover")
+	write_file(path, next.replace("    constructor()", "    #secret = 0; constructor()").replace("return 2;", "return 3;"))
+	check(script.reload(true) != OK and a.call("version") == 2, "Native private fields bypassed preflight")
+	var late := Node.new()
+	late.set_script(script)
+	check(late.call("version") == 2, "Lazy load adopted rejected version")
+	write_file(path, next.replace("return 2;", "return 4;"))
+	check(script.reload(true) == OK and late.call("version") == 4, "Fixed script did not reload")
+	late.free()
+	a.free()
+	b.free()
+
 func verify_inherited_reload(tool: bool) -> void:
 	var folder := "res://scripts/reload_%s/" % str(tool)
 	var annotation := "@Tool\n" if tool else ""
@@ -271,6 +316,7 @@ func run_tests() -> void:
 
 	verify_module_reuse()
 	verify_live_identity()
+	verify_reload_failure()
 	verify_inherited_reload(true)
 	verify_inherited_reload(false)
 	if not failed:

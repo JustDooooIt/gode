@@ -790,7 +790,7 @@ function check(oldClass, nextClass) {
     throw Error('Native base changed, restart required');
 }
 const path = require('path'), vm = require('vm'), fs = require('fs');
-const blocked = new Set(), graph = new WeakMap();
+const blocked = new Set(), graph = new WeakMap(), rejected = new Map();
 const canonical = file => path.normalize(file.replace(/\?gode_gen=\d+$/, '')).replaceAll('\\', '/');
 const source = (file, fallback) => blocked.has(file) ? global.__gode_esm_source_cache.get(file) : fallback();
 let groups, active;
@@ -843,41 +843,75 @@ function plan(entries) {
         }
       }
     }
-    groups.push({members: [...members], changed});
+    const files = [...members].map(i => entries[i].file);
+    const versions = new Map();
+    for (const i of members) for (const dep of entries[i].deps) versions.set(dep, disk.get(dep));
+    groups.push({members: [...members], files, versions, changed});
   }
   return groups.map(g => g.members);
 }
 function begin(index) {
   const group = groups[index];
-  active = {group, saved: new Map(), undo: []};
+  // Include unchanged dependencies so fixing just an imported file permits a retry.
+  for (const file of group.files) {
+    const previous = rejected.get(file);
+    if (previous && previous.size === group.versions.size &&
+        [...previous].every(([dep, code]) => group.versions.has(dep) && group.versions.get(dep) === code)) return false;
+  }
+  active = {group, saved: new Map(), undo: new Map()};
   for (const name of ['cache', 'mod_cache', 'source_cache', 'pending', 'pending_source', 'load_tokens']) {
     const key = '__gode_esm_' + name;
     active.saved.set(key, global[key]);
     global[key] = new Map(global[key]);
   }
-  for (const file of group.changed) blocked.delete(file);
+  for (const file of group.versions.keys()) {
+    if (group.changed.has(file) || group.versions.get(file) === global.__gode_esm_source_cache.get(file)) blocked.delete(file);
+  }
+  return true;
 }
 function finish(ok) {
   const {saved, group} = active;
   active = undefined;
+  for (const file of group.files) {
+    if (ok) rejected.delete(file);
+    else rejected.set(file, group.versions);
+  }
   if (!ok) {
     for (const [key, value] of saved) global[key] = value;
     for (const file of group.changed) if (global.__gode_esm_source_cache.has(file)) blocked.add(file);
   }
 }
+function snapshot(obj, id) {
+  active.undo.set(id, {obj, proto: Object.getPrototypeOf(obj), descriptors: Object.getOwnPropertyDescriptors(obj)});
+}
+function restore(obj, id) {
+  const record = active.undo.get(id);
+  if (!record || record.obj !== obj) return false;
+  try {
+    Object.setPrototypeOf(obj, record.proto);
+    for (const key of Reflect.ownKeys(obj)) {
+      if (!Object.hasOwn(record.descriptors, key) && !Reflect.deleteProperty(obj, key)) throw Error(String(key));
+    }
+    Object.defineProperties(obj, record.descriptors);
+    return true;
+  } catch (error) {
+    console.error('[Gode reload] Cannot restore instance ' + id + ': ' + error + ', restart required');
+    return false;
+  }
+}
 function migrate(ctor, obj, owner, keepState, exported, kept, id) {
-  const proto = Object.getPrototypeOf(obj);
-  const old = describe(proto.constructor).fields;
+  const old = describe(active.undo.get(id).proto.constructor).fields;
   const next = describe(ctor).fields;
-  const descriptors = Object.getOwnPropertyDescriptors(obj);
-  active.undo.push({obj, proto, descriptors, id});
+  const record = active.undo.get(id);
+  if (!record || record.obj !== obj) throw Error('Script receiver changed during reload');
+  const {descriptors} = record;
   const retained = new Map(), nested = [];
   const exports = new Set(exported), allowed = new Set(kept);
   for (const [name, shape] of old) {
     if (!Object.hasOwn(obj, name)) continue;
     if (keepState && next.has(name)) {
       if (exports.has(name) ? allowed.has(name) : shape && shape === next.get(name)) {
-        retained.set(name, obj[name]);
+        retained.set(name, descriptors[name].value);
         continue;
       }
       const reason = !shape || !next.get(name) ? 'unknown type' : 'incompatible declaration';
@@ -890,8 +924,7 @@ function migrate(ctor, obj, owner, keepState, exported, kept, id) {
     if (parts.length === 1) {
       if (!retained.has(name) && name in obj) retained.set(name, obj[name]);
     } else if (!retained.has(parts[0])) {
-      const value = parts.reduce((value, key) => value?.[key], descriptors[parts[0]]?.value ?
-        {[parts[0]]: descriptors[parts[0]].value} : obj);
+      const value = parts.slice(1).reduce((value, key) => value?.[key], descriptors[parts[0]]?.value);
       nested.push([parts, value]);
     }
   }
@@ -912,7 +945,7 @@ function migrate(ctor, obj, owner, keepState, exported, kept, id) {
 }
 const values = new WeakMap();
 global.__gode_reload = {
-  reconstruct, migrate, check, graph, source, plan, begin, finish,
+  reconstruct, migrate, snapshot, restore, check, graph, source, plan, begin, finish,
   has: (obj, key) => values.get(obj)?.has(key),
   get: (obj, key) => values.get(obj)?.get(key)
 };

@@ -1,3 +1,4 @@
+#include <godot_cpp/variant/utility_functions.hpp>
 #include "script/typescript_language.h"
 #include "script/typescript_loader.h"
 #include "script/typescript_script.h"
@@ -968,11 +969,15 @@ void TypeScriptLanguage::_reload_all_scripts() {
 }
 
 void TypeScriptLanguage::_reload_scripts(const Array &p_scripts, bool p_soft_reload) {
-	TypeScriptScript::reload_batch(p_scripts, p_soft_reload, true);
+	if (TypeScriptScript::reload_batch(p_scripts, p_soft_reload, true) != OK) {
+		UtilityFunctions::printerr("[Gode reload] One or more script groups were paused.");
+	}
 }
 
 void TypeScriptLanguage::_reload_tool_script(const Ref<Script> &p_script, bool p_soft_reload) {
-	TypeScriptScript::reload_batch(Array::make(p_script), p_soft_reload, true);
+	if (TypeScriptScript::reload_batch(Array::make(p_script), p_soft_reload, true) != OK) {
+		UtilityFunctions::printerr("[Gode reload] One or more script groups were paused.");
+	}
 }
 
 TypedArray<Dictionary> TypeScriptLanguage::_get_public_functions() const {

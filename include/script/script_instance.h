@@ -18,6 +18,7 @@ namespace gode {
 class TypeScriptScript;
 
 class ScriptInstance {
+	friend class TypeScriptScript;
 	godot::Ref<TypeScriptScript> script;
 	godot::Object *owner = nullptr;
 	Napi::ObjectReference js_instance;

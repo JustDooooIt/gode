@@ -57,7 +57,7 @@ protected:
 protected:
 	static void _bind_methods();
 	struct ReloadState;
-	godot::Error reload_instances(const ReloadState &p_previous, bool p_keep_state);
+	godot::Error reload_instances(ReloadState &p_previous, bool p_keep_state);
 	bool ensure_default_class_loaded() const;
 	Napi::Function get_cached_default_class() const;
 

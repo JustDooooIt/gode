@@ -326,6 +326,7 @@ String TypeScriptScript::_get_source_code() const {
 }
 
 Error TypeScriptScript::reload_source_code(const String &p_code, bool p_keep_state, bool p_force_dirty) {
+	const String previous_code = source_code;
 	const bool initial_load = !source_code_loaded;
 	const bool source_changed = !source_code_loaded || source_code != p_code;
 	source_code_loaded = true;
@@ -342,7 +343,12 @@ Error TypeScriptScript::reload_source_code(const String &p_code, bool p_keep_sta
 	if (initial_load && instances.is_empty() && placeholder_instances.is_empty()) {
 		return compile() ? Error::OK : Error::ERR_INVALID_PARAMETER;
 	}
-	return _reload(p_keep_state);
+	const Error result = _reload(p_keep_state);
+	if (result != OK) {
+		source_code = previous_code;
+		is_dirty = false;
+	}
+	return result;
 }
 
 void TypeScriptScript::_set_source_code(const String &p_code) {
@@ -355,15 +361,32 @@ struct TypeScriptScript::ReloadState {
 	Vector<PropertyInfo> properties;
 	HashMap<StringName, StringName> schemas;
 	std::vector<ObjectID> owners;
+	bool notify = false;
+	HashMap<ObjectID, ScriptInstance *> original;
+	HashMap<ObjectID, HashMap<StringName, Variant>> storage;
+
+	ScriptInstance *resolve(ObjectID id) const {
+		Object *owner = ObjectDB::get_instance(id);
+		if (!owner) return nullptr;
+		auto *instance = static_cast<ScriptInstance *>(gdextension_interface::object_get_script_instance(
+				owner->_owner, TypeScriptLanguage::get_singleton()->_owner));
+		return instance == original[id] ? instance : nullptr;
+	}
 
 	explicit ReloadState(const TypeScriptScript &p_script) :
 			properties(p_script.property_list), schemas(p_script.interface_array_schemas) {
 		owners.reserve(p_script.instances.size() + p_script.placeholder_instances.size());
 		for (ScriptInstance *instance : p_script.instances) {
-			owners.emplace_back(instance->get_owner()->get_instance_id());
+			ObjectID id(instance->get_owner()->get_instance_id());
+			owners.push_back(id);
+			original[id] = instance;
+			storage[id] = instance->placeholder ? instance->placeholder_properties : instance->property_storage;
 		}
 		for (ScriptInstance *instance : p_script.placeholder_instances) {
-			owners.emplace_back(instance->get_owner()->get_instance_id());
+			ObjectID id(instance->get_owner()->get_instance_id());
+			owners.push_back(id);
+			original[id] = instance;
+			storage[id] = instance->placeholder ? instance->placeholder_properties : instance->property_storage;
 		}
 	}
 };
@@ -396,7 +419,7 @@ String module_file(TypeScriptScript *script) {
 } // namespace
 
 Error TypeScriptScript::_reload(bool p_keep_state) {
-	return reload_batch(Array::make(this), p_keep_state, false);
+	return reload_batch(Array::make(this), p_keep_state, !is_dirty);
 }
 
 Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, bool p_from_disk) {
@@ -467,9 +490,14 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 	Error result = OK;
 	for (uint32_t g = 0; g < groups.size(); ++g) {
 		auto &members = groups[g];
+		bool started = false;
 		if (!with_reload_runtime([&](Napi::Env env, Napi::Object runtime) {
-			runtime.Get("begin").As<Napi::Function>().Call({ Napi::Number::New(env, g) });
+			started = runtime.Get("begin").As<Napi::Function>().Call({ Napi::Number::New(env, g) }).ToBoolean();
 		})) return FAILED;
+		if (!started) {
+			result = FAILED;
+			continue;
+		}
 
 		std::vector<std::function<void()>> restore;
 		auto save = [&](auto &field) {
@@ -515,6 +543,22 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 				break;
 			}
 		}
+		bool captured = false;
+		if (ok) {
+			// A constructor can modify another instance before its turn.
+			ok = captured = with_reload_runtime([&](Napi::Env env, Napi::Object runtime) {
+				auto snapshot = runtime.Get("snapshot").As<Napi::Function>();
+				for (auto i : members) {
+					auto &state = batch[i].previous;
+					for (ObjectID id : state.owners) {
+						auto *instance = state.resolve(id);
+						if (instance && !instance->placeholder) {
+							snapshot.Call({ instance->js_instance.Value(), Napi::BigInt::New(env, uint64_t(id)) });
+						}
+					}
+				}
+			});
+		}
 		if (ok) {
 			for (auto i : members) {
 				auto &pending = batch[i];
@@ -525,6 +569,30 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 			}
 		}
 		if (!ok) {
+			bool complete = true;
+			if (captured) {
+				bool restored = with_reload_runtime([&](Napi::Env env, Napi::Object runtime) {
+					auto rollback = runtime.Get("restore").As<Napi::Function>();
+					for (auto it = members.rbegin(); it != members.rend(); ++it) {
+						auto &state = batch[*it].previous;
+						for (auto owner = state.owners.rbegin(); owner != state.owners.rend(); ++owner) {
+							auto *instance = state.resolve(*owner);
+							if (!instance) {
+								complete = false;
+							} else if (instance->placeholder) {
+								instance->placeholder_properties = state.storage[*owner];
+							} else {
+								instance->property_storage = state.storage[*owner];
+								if (!rollback.Call({ instance->js_instance.Value(), Napi::BigInt::New(env, uint64_t(*owner)) }).ToBoolean()) complete = false;
+							}
+						}
+					}
+				});
+				complete &= restored;
+			}
+			UtilityFunctions::printerr("[Gode reload] ", batch[members.front()].script->get_path(),
+					captured ? " constructor failed" : " preflight failed",
+					complete ? ", previous version retained" : ", recovery incomplete, restart required");
 			for (auto &undo : restore) undo();
 			result = FAILED;
 		}
@@ -539,11 +607,23 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 			}
 			runtime.Get("finish").As<Napi::Function>().Call({ Napi::Boolean::New(env, ok) });
 		})) return FAILED;
+		if (ok) {
+			for (auto i : members) {
+				auto &state = batch[i].previous;
+				if (!state.notify) continue;
+				for (ObjectID id : state.owners) {
+					if (state.resolve(id)) {
+						Object *current = ObjectDB::get_instance(id);
+						current->notify_property_list_changed();
+					}
+				}
+			}
+		}
 	}
 	return result;
 }
 
-Error TypeScriptScript::reload_instances(const ReloadState &p_previous, bool p_keep_state) {
+Error TypeScriptScript::reload_instances(ReloadState &p_previous, bool p_keep_state) {
 	const auto &old_list = p_previous.properties;
 	const auto &old_schemas = p_previous.schemas;
 	if (!compile()) {
@@ -577,21 +657,13 @@ Error TypeScriptScript::reload_instances(const ReloadState &p_previous, bool p_k
 		keep.insert(old.name);
 	}
 
+	p_previous.notify = changed;
 	for (ObjectID owner_id : p_previous.owners) {
-		Object *owner = ObjectDB::get_instance(owner_id);
-		if (!owner) {
-			continue;
-		}
-		ScriptInstance *instance = static_cast<ScriptInstance *>(gdextension_interface::object_get_script_instance(
-				owner->_owner, TypeScriptLanguage::get_singleton()->_owner));
-		if (!instance || (!instances.has(instance) && !placeholder_instances.has(instance))) {
-			continue;
-		}
-		if (!instance->reload(keep, p_keep_state)) return FAILED;
-		if (changed && (instances.has(instance) || placeholder_instances.has(instance))) {
-			if (Object *current = ObjectDB::get_instance(owner_id)) {
-				current->notify_property_list_changed();
-			}
+		ScriptInstance *instance = p_previous.resolve(owner_id);
+		if (!instance || (!instances.has(instance) && !placeholder_instances.has(instance))) continue;
+		if (!instance->reload(keep, p_keep_state)) {
+			UtilityFunctions::printerr("[Gode reload] ", get_path(), " instance ", uint64_t(owner_id), " failed during construction");
+			return FAILED;
 		}
 	}
 

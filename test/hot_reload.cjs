@@ -63,4 +63,15 @@ try {
     global.__gode_esm_source_cache.set(file('base'), sources.base);
     reload.finish(false);
     assert.equal(reload.source(file('base'), () => 'new'), 'export const x=1');
+    assert.equal(reload.begin(0), false);
+    assert.equal(reload.begin(1), true);
+    const good = new Good();
+    reload.snapshot(good, 1n);
+    Object.defineProperty(good, 'locked', {value: 1});
+    assert.equal(reload.restore(good, 1n), false);
+    reload.finish(true);
+    fs.writeFileSync(file('base'), 'export const x=3');
+    reload.plan(entries);
+    assert.equal(reload.begin(0), true);
+    reload.finish(true);
 } finally { fs.rmSync(folder, {recursive: true}); }

@@ -1,3 +1,4 @@
+#include <godot_cpp/variant/utility_functions.hpp>
 #include "script/typescript_loader.h"
 #include "godot_cpp/classes/resource_uid.hpp"
 #include "script/typescript_script.h"
@@ -708,7 +709,9 @@ void TypeScriptLoader::reload_cached_scripts() {
 		}
 		batch.push_back(script);
 	}
-	TypeScriptScript::reload_batch(batch, true, true);
+	if (TypeScriptScript::reload_batch(batch, true, true) != OK) {
+		UtilityFunctions::printerr("[Gode reload] One or more script groups were paused.");
+	}
 }
 
 PackedStringArray TypeScriptLoader::_get_recognized_extensions() const {

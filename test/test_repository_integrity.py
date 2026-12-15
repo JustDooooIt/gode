@@ -543,7 +543,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 	def test_script_instance_v8_entries_require_running_node_runtime(self):
 		source = (ROOT / "src/script/script_instance.cpp").read_text(encoding="utf-8")
 
-		self.assertIn("NodeRuntime::init_once();", source)
+		runtime = (ROOT / "src/script/typescript_script_runtime.cpp").read_text(encoding="utf-8")
+		self.assertIn("NodeRuntime::init_once();", runtime)
 		self.assertNotIn("script->get_default_class()", source)
 		self.assertIn("script->ensure_default_class_loaded()", source)
 		self.assertIn("script->get_cached_default_class()", source)
@@ -590,15 +591,16 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		self.assertNotIn("register_godot_instance(owner, instance);", constructor_body)
 		self.assertIn('bind_script_signals_to_instance(instance, "JS script constructor")', constructor_body)
 
-		reload_body = source_between("void ScriptInstance::reload", "bool ScriptInstance::set")
-		reload_lockers = [match.start() for match in re.finditer(r"v8::Locker locker\(NodeRuntime::isolate\);", reload_body)]
-		self.assertEqual(2, len(reload_lockers))
-		reload_load = reload_body.index("if (!script->ensure_default_class_loaded())")
-		self.assertLess(reload_lockers[0], reload_load)
-		self.assertLess(reload_load, reload_lockers[1])
-		self.assertIn("ScriptInstanceOwnerScope owner_scope(owner);", reload_body)
-		self.assertNotIn("register_godot_instance(owner, instance);", reload_body)
-		self.assertIn('bind_script_signals_to_instance(instance, "JS script reload constructor")', reload_body)
+		reload_body = source_between("bool ScriptInstance::reload", "bool ScriptInstance::set")
+		self.assertEqual(1, reload_body.count("v8::Locker locker(NodeRuntime::isolate);"))
+		self.assertNotIn("ensure_default_class_loaded", reload_body)
+		self.assertNotIn("ScriptInstanceOwnerScope", reload_body)
+		self.assertNotIn("js_instance.Reset()", reload_body)
+		self.assertIn('runtime.Get("migrate")', reload_body)
+		self.assertIn('bind_script_signals_to_instance(instance, "JS script reload constructor", true)', reload_body)
+		runtime = (ROOT / "src/script/typescript_script_runtime.cpp").read_text(encoding="utf-8")
+		self.assertLess(runtime.index("!s.ensure_default_class_loaded()"), runtime.index('runtime.Get("snapshot")'))
+		self.assertLess(runtime.index('runtime.Get("snapshot")'), runtime.index("pending.script->reload_instances"))
 
 	def test_script_v8_scopes_do_not_call_compiling_metadata_apis(self):
 		risky_calls = (
@@ -919,7 +921,7 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		self.assertIn("scripts.clear();", source)
 		self.assertIn("clear_cache();", source)
 		self.assertIn("cached_scripts.reserve(scripts.size());", source)
-		self.assertIn("TypeScriptScript::reload_batch(batch, true, true);", source)
+		self.assertIn("TypeScriptScript::reload_batch(batch, true, true) != OK", source)
 		self.assertIn("ObjectDB::get_instance", source)
 		self.assertIn("should_cache_loaded_script", source)
 		self.assertIn("bool is_typescript_script_path", source)
@@ -1050,9 +1052,9 @@ class RepositoryIntegrityTests(unittest.TestCase):
 			"find_default_class",
 			"parse_global_class_metadata",
 			"FileAccess::get_file_as_string(path)",
-			"TypeScriptScript::reload_batch(p_scripts, p_soft_reload, true);",
+			"TypeScriptScript::reload_batch(p_scripts, p_soft_reload, true) != OK",
 			"TypeScriptLanguage::_reload_tool_script",
-			"TypeScriptScript::reload_batch(Array::make(p_script), p_soft_reload, true);",
+			"TypeScriptScript::reload_batch(Array::make(p_script), p_soft_reload, true) != OK",
 			"TypeScriptLoader::get_singleton()->reload_cached_scripts();",
 			"d[\"is_tool\"]",
 			"d[\"base_type\"]",
