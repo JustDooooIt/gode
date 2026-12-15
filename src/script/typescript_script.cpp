@@ -3054,28 +3054,6 @@ static String runtime_module_path(const String &p_path) {
 	return p_path;
 }
 
-// An unchanged intermediate module can still be linked to an obsolete base
-// constructor even when it has no instances of its own.
-static void forget_inherited_module(const String &p_js_path) {
-	if (!NodeRuntime::is_running() || !NodeRuntime::napi_environment) {
-		return;
-	}
-	const String path = runtime_module_path(p_js_path);
-	v8::Locker locker(NodeRuntime::isolate);
-	v8::Isolate::Scope isolate_scope(NodeRuntime::isolate);
-	Napi::Env env(NodeRuntime::napi_environment);
-	Napi::HandleScope handle_scope(env);
-	v8::Context::Scope context_scope(NodeRuntime::node_context.Get(NodeRuntime::isolate));
-	try {
-		Napi::Value forget = env.Global().Get("__gode_forget_esm_module");
-		if (forget.IsFunction()) {
-			forget.As<Napi::Function>().Call({ Napi::String::New(env, path.utf8().get_data()) });
-		}
-	} catch (const Napi::Error &error) {
-		UtilityFunctions::printerr("[Gode TypeScript] Could not invalidate ", path, ": ", error.what());
-	}
-}
-
 bool TypeScriptScript::compile() const {
 	if (!is_dirty) {
 		return is_valid;
@@ -3115,9 +3093,8 @@ bool TypeScriptScript::compile() const {
 		return false;
 	};
 
-	String js_path;
 	bool retryable_compile_failure = true;
-	if (!ensure_typescript_script_compiled(path, &js_path, &retryable_compile_failure)) {
+	if (!ensure_typescript_script_compiled(path, nullptr, &retryable_compile_failure)) {
 		if (retryable_compile_failure) {
 			is_valid = false;
 			return false;
@@ -3171,9 +3148,7 @@ bool TypeScriptScript::compile() const {
 	visited_classes.insert(class_name);
 	// Recursive lookups must not re-enter compilation or create a strong reference cycle.
 	is_dirty = false;
-	if (imported_base.is_valid()) {
-		forget_inherited_module(js_path);
-	}
+	// The ESM loader checks the linked base chain when the class is requested.
 	Ref<TypeScriptScript> next_base;
 	collect_parent_properties(class_node, source, root_node, child_count, get_path(), properties, property_list, interface_array_schemas, property_defaults, interfaces, visited_classes, next_base);
 	imported_base = next_base;

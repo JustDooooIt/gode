@@ -32,6 +32,30 @@ func has_error(result: Dictionary, code: int) -> bool:
 			return true
 	return false
 
+func verify_module_reuse() -> void:
+	var folder := "res://scripts/module_reuse/"
+	write_file(folder + "value.ts", "export const value = 101;")
+	write_file(folder + "root.ts", """import { Node } from 'godot';
+import { value } from './value';
+const state = globalThis as typeof globalThis & { __godeTestEvaluations?: number };
+state.__godeTestEvaluations = (state.__godeTestEvaluations ?? 0) + 1;
+export default class Root extends Node {
+    static count = 0;
+    instance = ++Root.count;
+    snapshot(): string { return [state.__godeTestEvaluations, this.instance, value].join('/'); }
+}""")
+	config(["scripts/module_reuse/*.ts"])
+	var script: Script = load(folder + "root.ts")
+	var node := Node.new()
+	node.set_script(script)
+	check(node.call("snapshot") == "1/1/101", "Unexpected initial module state")
+	check(script.reload(true) == OK and node.call("snapshot") == "1/2/101", "Soft reload recreated the module")
+	check(script.reload(false) == OK and node.call("snapshot") == "1/3/101", "Hard reload recreated the module")
+	write_file(folder + "value.ts", "export const value = 202;")
+	check(compile_project(true).get("ok", false), "Could not rebuild the changed dependency")
+	check(script.reload(true) == OK and node.call("snapshot") == "2/1/202", "Explicit reload did not refresh a changed dependency")
+	node.free()
+
 func verify_inherited_reload(tool: bool) -> void:
 	var folder := "res://scripts/reload_%s/" % str(tool)
 	var annotation := "@Tool\n" if tool else ""
@@ -193,6 +217,7 @@ func run_tests() -> void:
 	result = compile_project()
 	check(result.get("ok", false) and not result.get("cached", false), "Changed package declarations did not invalidate the cache")
 
+	verify_module_reuse()
 	verify_inherited_reload(true)
 	verify_inherited_reload(false)
 	if not failed:

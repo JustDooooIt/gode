@@ -367,6 +367,12 @@ struct TypeScriptScript::ReloadState {
 
 Error TypeScriptScript::_reload(bool p_keep_state) {
 	if (!is_dirty) {
+		// The script metadata is current, but a static dependency may have
+		// changed. Let the ESM loader validate the graph once before reuse.
+		if (!default_class.IsEmpty() && NodeRuntime::is_running()) {
+			v8::Locker locker(NodeRuntime::isolate);
+			default_class.Reset();
+		}
 		return reload_instances(ReloadState(*this), p_keep_state);
 	}
 	return reload_batch(Array::make(this), p_keep_state, false);

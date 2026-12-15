@@ -671,7 +671,7 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		self.assertIn("auto finish_failed_compile_attempt = [this]()", source)
 		self.assertIn("is_dirty = false;", source[source.index("auto finish_failed_compile_attempt = [this]()") :])
 		self.assertIn("bool retryable_compile_failure = true;", source)
-		self.assertIn("ensure_typescript_script_compiled(path, &js_path, &retryable_compile_failure)", source)
+		self.assertIn("ensure_typescript_script_compiled(path, nullptr, &retryable_compile_failure)", source)
 		self.assertIn("if (retryable_compile_failure) {\n\t\t\tis_valid = false;\n\t\t\treturn false;\n\t\t}", source)
 
 		compile_start = source.index("bool TypeScriptScript::compile() const")
@@ -2241,7 +2241,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 			"specifier.startsWith('file://')",
 			"require('url').pathToFileURL(p).href",
 			"require('url').pathToFileURL(abs).href",
-			"global.__gode_esm_source_cache.get(filepath) !== source",
+			"_gode_can_reuse_module(linkedModule, filepath, source)",
+			"global.__gode_esm_source_cache.get(filename) !== source",
 			"global.__gode_esm_source_cache.set(filepath, source);",
 			"global.__gode_esm_pending_source = new Map();",
 			"global.__gode_esm_load_tokens.set(filepath, loadToken);",
