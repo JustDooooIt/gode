@@ -1148,6 +1148,9 @@ static Variant::Type parse_builtin_type_string(const std::string &type_str) {
 	if (type_name == "Vector4i") {
 		return Variant::VECTOR4I;
 	}
+	if (type_name == "Transform3D") {
+		return Variant::TRANSFORM3D;
+	}
 	if (type_name == "Color") {
 		return Variant::COLOR;
 	}
