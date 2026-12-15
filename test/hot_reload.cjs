@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,
     '../src/runtime/node_bootstrap_scripts.cpp'), 'utf8');
 const bootstrap = source.split('R"GODE(')[1].split(')GODE"')[0];
-Function(bootstrap)();
+Function('require', bootstrap)(require);
 const reload = global.__gode_reload;
 for (const kind of ['Node', 'Resource']) {
     let allocations = 0;
@@ -37,3 +37,30 @@ for (const kind of ['Node', 'Resource']) {
     assert.equal(Object.getPrototypeOf(Intermediate), Native);
     assert.ok(current instanceof Updated);
 }
+const marker = Symbol.for('__gode.reload__');
+class Native {}
+Native.prototype[Symbol.for('__gode.cpp_binding__')] = true;
+class Good extends Native { static [marker] = '{"fields":[]}'; }
+class Base extends Native { static [marker] = '{"owner":"Base","private":true}'; }
+class Bad extends Base { static [marker] = '{"fields":[]}'; }
+assert.throws(() => reload.check(Good, Bad), /Base.*private/);
+assert.throws(() => reload.check(Bad, Good), /Base.*private/);
+assert.throws(() => reload.check(Good, class extends Native {}), /Missing reload metadata/);
+const fs = require('node:fs'), path = require('node:path');
+const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gode-test-'));
+try {
+    const file = name => path.join(folder, name + '.js').replaceAll('\\', '/');
+    const sources = {base: 'export const x=2', helper: 'export {}', middle: "export * from './base.js'",
+        leaf: "import './middle.js'; import './helper.js'; import './other.js'",
+        other: "import './leaf.js'", separate: "import './helper.js'"};
+    for (const [name, code] of Object.entries(sources)) fs.writeFileSync(file(name), code);
+    global.__gode_esm_source_cache = new Map([[file('base'), 'export const x=1']]);
+    global.__gode_esm_mod_cache = new Map();
+    const entries = ['base', 'leaf', 'other', 'separate'].map(name =>
+        ({file: file(name), root: true, dirty: name === 'separate'}));
+    assert.deepEqual(reload.plan(entries), [[0,1,2],[3]]);
+    reload.begin(0);
+    global.__gode_esm_source_cache.set(file('base'), sources.base);
+    reload.finish(false);
+    assert.equal(reload.source(file('base'), () => 'new'), 'export const x=1');
+} finally { fs.rmSync(folder, {recursive: true}); }

@@ -16,6 +16,9 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <algorithm>
+#include <functional>
+#include <godot_cpp/classes/project_settings.hpp>
+#include "script/typescript_compile_service.h"
 #include <exception>
 #include <vector>
 
@@ -365,66 +368,177 @@ struct TypeScriptScript::ReloadState {
 	}
 };
 
-Error TypeScriptScript::_reload(bool p_keep_state) {
-	if (!is_dirty) {
-		// The script metadata is current, but a static dependency may have
-		// changed. Let the ESM loader validate the graph once before reuse.
-		if (!default_class.IsEmpty() && NodeRuntime::is_running()) {
-			v8::Locker locker(NodeRuntime::isolate);
-			default_class.Reset();
-		}
-		return reload_instances(ReloadState(*this), p_keep_state);
+namespace {
+
+// Never hold the V8 lock across calls to the project compiler.
+template <typename F>
+bool with_reload_runtime(F callback) {
+	if (!NodeRuntime::is_running() || !NodeRuntime::napi_environment) return false;
+	v8::Locker locker(NodeRuntime::isolate);
+	v8::Isolate::Scope isolate_scope(NodeRuntime::isolate);
+	Napi::Env env(NodeRuntime::napi_environment);
+	Napi::HandleScope scope(env);
+	v8::Context::Scope context_scope(NodeRuntime::node_context.Get(NodeRuntime::isolate));
+	try {
+		callback(env, env.Global().Get("__gode_reload").As<Napi::Object>());
+		return !log_and_clear_pending_js_exception(env, "JS reload");
+	} catch (const Napi::Error &error) {
+		log_js_error("JS reload", js_error_to_string(error));
+		return false;
 	}
+}
+
+String module_file(TypeScriptScript *script) {
+	String output = "res://.gode/build/typescript/" + script->get_path().trim_prefix("res://").get_basename() + ".js";
+	return ProjectSettings::get_singleton()->globalize_path(output);
+}
+
+} // namespace
+
+Error TypeScriptScript::_reload(bool p_keep_state) {
 	return reload_batch(Array::make(this), p_keep_state, false);
 }
 
 Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, bool p_from_disk) {
 	HashSet<TypeScriptScript *> roots;
-	for (int64_t i = 0; i < p_scripts.size(); i++) {
+	for (int64_t i = 0; i < p_scripts.size(); ++i) {
 		Ref<TypeScriptScript> script = p_scripts[i];
-		if (script.is_null() || roots.has(script.ptr())) {
-			continue;
-		}
+		if (script.is_null() || roots.has(script.ptr())) continue;
 		roots.insert(script.ptr());
-		if (p_from_disk && !script->get_path().is_empty()) {
-			String code = FileAccess::get_file_as_string(script->get_path());
-			if (FileAccess::get_open_error() == OK) {
-				script->source_code = code;
-				script->source_code_loaded = true;
-			}
+	}
+	if (roots.is_empty()) return OK;
+
+	// Refresh the compiler output before comparing linked and candidate graphs.
+	bool compiled = false;
+	for (TypeScriptScript *root : roots) {
+		if (ensure_typescript_script_compiled(root->get_path())) {
+			compiled = true;
+			break;
 		}
 	}
+	if (!compiled) return Error::ERR_INVALID_PARAMETER;
+	if (!NodeRuntime::is_running()) NodeRuntime::init_once();
 
-	// Snapshot the old graph before compilation or user constructors can change it.
-	// Each live script appears only once even when both parent and child were requested.
 	struct Pending {
 		Ref<TypeScriptScript> script;
 		int depth;
 		ReloadState previous;
+		String candidate;
+		bool requested;
 	};
 	std::vector<Pending> batch;
 	for (TypeScriptScript *script : live_scripts) {
+		if (script->get_path().is_empty() || !script->source_code_loaded) continue;
 		int depth = 0;
-		bool affected = false;
-		for (TypeScriptScript *base = script; base; base = base->imported_base.ptr()) {
-			affected |= roots.has(base);
-			++depth;
+		for (TypeScriptScript *base = script; base; base = base->imported_base.ptr()) ++depth;
+		String code = script->source_code;
+		if (p_from_disk || !roots.has(script)) {
+			String disk = FileAccess::get_file_as_string(script->get_path());
+			if (FileAccess::get_open_error() == OK) code = disk;
 		}
-		if (affected) {
-			batch.push_back({ Ref<TypeScriptScript>(script), depth, ReloadState(*script) });
-			script->is_dirty = true;
-		}
+		batch.push_back({ Ref<TypeScriptScript>(script), depth, ReloadState(*script), code, roots.has(script) });
 	}
 	std::stable_sort(batch.begin(), batch.end(), [](const Pending &a, const Pending &b) {
 		return a.depth < b.depth;
 	});
 
-	Error result = OK;
-	for (const Pending &pending : batch) {
-		Error err = pending.script->reload_instances(pending.previous, p_keep_state);
-		if (err != OK) {
-			result = err;
+	std::vector<std::vector<uint32_t>> groups;
+	if (!with_reload_runtime([&](Napi::Env env, Napi::Object runtime) {
+		Napi::Array entries = Napi::Array::New(env, batch.size());
+		for (uint32_t i = 0; i < batch.size(); ++i) {
+			auto &p = batch[i];
+			auto entry = Napi::Object::New(env);
+			entry.Set("file", module_file(p.script.ptr()).utf8().get_data());
+			entry.Set("root", p.requested);
+			entry.Set("dirty", p.script->is_dirty || p.candidate != p.script->source_code);
+			if (p.script->imported_base.is_valid()) entry.Set("base", module_file(p.script->imported_base.ptr()).utf8().get_data());
+			entries.Set(i, entry);
 		}
+		auto planned = runtime.Get("plan").As<Napi::Function>().Call({ entries }).As<Napi::Array>();
+		for (uint32_t i = 0; i < planned.Length(); ++i) {
+			auto indices = planned.Get(i).As<Napi::Array>();
+			groups.emplace_back();
+			for (uint32_t j = 0; j < indices.Length(); ++j)
+				groups.back().push_back(indices.Get(j).As<Napi::Number>().Uint32Value());
+			std::sort(groups.back().begin(), groups.back().end());
+		}
+	})) return FAILED;
+
+	Error result = OK;
+	for (uint32_t g = 0; g < groups.size(); ++g) {
+		auto &members = groups[g];
+		if (!with_reload_runtime([&](Napi::Env env, Napi::Object runtime) {
+			runtime.Get("begin").As<Napi::Function>().Call({ Napi::Number::New(env, g) });
+		})) return FAILED;
+
+		std::vector<std::function<void()>> restore;
+		auto save = [&](auto &field) {
+			restore.emplace_back([&field, previous = field]() { field = previous; });
+		};
+		std::vector<Napi::FunctionReference> previous_classes(batch.size());
+		for (auto i : members) {
+			auto &s = *batch[i].script.ptr();
+			previous_classes[i] = std::move(s.default_class);
+			save(s.source_code);
+			save(s.is_valid);
+			save(s.is_tool_script);
+			save(s.global_class_name);
+			save(s.class_name);
+			save(s.base_class_name);
+			save(s.base_script_path);
+			save(s.imported_base);
+			save(s.methods);
+			save(s.static_methods);
+			save(s.rpc_configs);
+			save(s.signals);
+			save(s.properties);
+			save(s.property_list);
+			save(s.interface_array_schemas);
+			save(s.property_defaults);
+			save(s.constants);
+			save(s.member_lines);
+			s.source_code = batch[i].candidate;
+			s.is_dirty = true;
+		}
+		bool ok = true;
+		for (auto i : members) {
+			auto &s = *batch[i].script.ptr();
+			if (!s.compile() || ((!s.instances.is_empty() || !previous_classes[i].IsEmpty()) && !s.ensure_default_class_loaded())) {
+				ok = false;
+				break;
+			}
+			if (!s.instances.is_empty() && !previous_classes[i].IsEmpty() &&
+					!with_reload_runtime([&](Napi::Env, Napi::Object runtime) {
+						runtime.Get("check").As<Napi::Function>().Call({ previous_classes[i].Value(), s.get_cached_default_class() });
+					})) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			for (auto i : members) {
+				auto &pending = batch[i];
+				if (pending.script->reload_instances(pending.previous, p_keep_state) != OK) {
+					ok = false;
+					break;
+				}
+			}
+		}
+		if (!ok) {
+			for (auto &undo : restore) undo();
+			result = FAILED;
+		}
+		if (!with_reload_runtime([&](Napi::Env env, Napi::Object runtime) {
+			for (auto i : members) {
+				auto &s = *batch[i].script.ptr();
+				if (!ok) {
+					s.default_class = std::move(previous_classes[i]);
+					s.is_dirty = false;
+				}
+				previous_classes[i].Reset();
+			}
+			runtime.Get("finish").As<Napi::Function>().Call({ Napi::Boolean::New(env, ok) });
+		})) return FAILED;
 	}
 	return result;
 }

@@ -774,9 +774,100 @@ function reconstruct(ctor, receiver, owner) {
     Object.setPrototypeOf(base, nativeBase);
   }
 }
+const descriptor = Symbol.for('__gode.reload__');
+function describe(ctor) {
+  const {chain, nativeBase} = lineage(ctor), fields = new Map();
+  for (const cls of chain.reverse()) {
+    if (!Object.hasOwn(cls, descriptor)) throw Error('Missing reload metadata for ' + cls.name + ', rebuild and restart');
+    const info = JSON.parse(cls[descriptor]);
+    if (info.private) throw Error(info.owner + ' has native #private members, restart required');
+    for (const [name, shape] of info.fields) fields.set(name, shape && info.owner + ':' + shape);
+  }
+  return {fields, nativeBase};
+}
+function check(oldClass, nextClass) {
+  if (describe(oldClass).nativeBase !== describe(nextClass).nativeBase)
+    throw Error('Native base changed, restart required');
+}
+const path = require('path'), vm = require('vm'), fs = require('fs');
+const blocked = new Set(), graph = new WeakMap();
+const canonical = file => path.normalize(file.replace(/\?gode_gen=\d+$/, '')).replaceAll('\\', '/');
+const source = (file, fallback) => blocked.has(file) ? global.__gode_esm_source_cache.get(file) : fallback();
+let groups, active;
+function plan(entries) {
+  if (active) throw Error('Nested script reload');
+  const disk = new Map(), edges = new Map(), changes = new Set();
+  const cache = global.__gode_esm_source_cache;
+  function inspect(file) {
+    if (edges.has(file)) return;
+    const imports = new Set();
+    edges.set(file, imports);
+    const mod = global.__gode_esm_mod_cache.get(global.__gode_esm_generation + ':' + file);
+    for (const child of graph.get(mod) || []) imports.add(canonical(child.identifier));
+    let code;
+    try { code = fs.readFileSync(file, 'utf8'); } catch {}
+    disk.set(file, code);
+    if (cache.has(file) && code !== cache.get(file)) changes.add(file);
+    // Parse new static edges without evaluation. tsc rewrites project paths.
+    if (code && code !== cache.get(file)) {
+      const candidate = new vm.SourceTextModule(code, {identifier: file});
+      for (const spec of candidate.dependencySpecifiers) {
+        if (spec.startsWith('.')) imports.add(canonical(path.resolve(path.dirname(file), spec)));
+      }
+    }
+    for (const child of imports) inspect(child);
+  }
+  for (const item of entries) {
+    item.file = canonical(item.file);
+    inspect(item.file);
+    if (item.dirty) changes.add(item.file);
+    if (item.base) edges.get(item.file).add(canonical(item.base));
+  }
+  for (const item of entries) {
+    item.deps = new Set([item.file]);
+    for (const file of item.deps) for (const child of edges.get(file) || []) item.deps.add(child);
+  }
+  // Merge overlapping changes transitively, not merely shared utility imports.
+  groups = [];
+  const pending = new Set(entries.keys());
+  for (const [index, entry] of entries.entries()) {
+    if (!entry.root || !pending.has(index)) continue;
+    const members = new Set([index]), changed = new Set();
+    pending.delete(index);
+    for (const i of members) {
+      for (const file of entries[i].deps) {
+        if (!changes.has(file) || changed.has(file)) continue;
+        changed.add(file);
+        for (const j of pending) {
+          if (entries[j].deps.has(file)) { members.add(j); pending.delete(j); }
+        }
+      }
+    }
+    groups.push({members: [...members], changed});
+  }
+  return groups.map(g => g.members);
+}
+function begin(index) {
+  const group = groups[index];
+  active = {group, saved: new Map(), undo: []};
+  for (const name of ['cache', 'mod_cache', 'source_cache', 'pending', 'pending_source', 'load_tokens']) {
+    const key = '__gode_esm_' + name;
+    active.saved.set(key, global[key]);
+    global[key] = new Map(global[key]);
+  }
+  for (const file of group.changed) blocked.delete(file);
+}
+function finish(ok) {
+  const {saved, group} = active;
+  active = undefined;
+  if (!ok) {
+    for (const [key, value] of saved) global[key] = value;
+    for (const file of group.changed) if (global.__gode_esm_source_cache.has(file)) blocked.add(file);
+  }
+}
 const values = new WeakMap();
 global.__gode_reload = {
-  reconstruct,
+  reconstruct, check, graph, source, plan, begin, finish,
   has: (obj, key) => values.get(obj)?.has(key),
   get: (obj, key) => values.get(obj)?.get(key)
 };
@@ -1062,7 +1153,7 @@ global.__gode_reload = {
 		   ""
 		   // A linked module retains the actual imported modules, even after their
 		   // cache entries are replaced. Track those identities, not just filenames.
-		   "const _gode_static_imports = new WeakMap();"
+		   "const _gode_static_imports = global.__gode_reload.graph;"
 		   "function _gode_link_import(specifier, parent) {"
 		   "  const child = global.__gode_resolve_to_module(specifier, parent.identifier);"
 		   "  if (child instanceof vm.SourceTextModule) {"
@@ -1084,7 +1175,7 @@ global.__gode_reload = {
 		   "      const file = _gode_canonical_module_path(child.identifier);"
 		   "      if (global.__gode_esm_mod_cache.get(_gode_module_cache_key(file)) !== child || child.status === 'errored') return false;"
 		   "      try {"
-		   "        if (global.__gode_esm_source_cache.get(file) !== fs.readFileSync(file, 'utf8')) return false;"
+		   "        if (global.__gode_esm_source_cache.get(file) !== global.__gode_reload.source(file, () => fs.readFileSync(file, 'utf8'))) return false;"
 		   "      } catch (_) { return false; }"
 		   "      visited.add(child);"
 		   "    }"
@@ -1148,7 +1239,7 @@ global.__gode_reload = {
 		   "  let source;"
 		   "  resolvedPath = _gode_canonical_module_path(_gode_existing_or_source(resolvedPath));"
 		   "  try {"
-		   "    source = fs.readFileSync(resolvedPath, 'utf8');"
+		   "    source = global.__gode_reload.source(resolvedPath, () => fs.readFileSync(resolvedPath, 'utf8'));"
 		   "  } catch(e) {"
 		   "    console.error('[gode] readFileSync failed: ' + resolvedPath + ' => ' + e.message);"
 		   "    throw e;"
@@ -1221,6 +1312,7 @@ global.__gode_reload = {
 		   "    throw new Error('vm.SourceTextModule is not available');"
 		   "  }"
 		   "  filepath = _gode_canonical_module_path(filepath);"
+		   "  source = global.__gode_reload.source(filepath, () => source);"
 		   "  if (global.__gode_esm_pending.has(filepath)) {"
 		   "    if (global.__gode_esm_pending_source.get(filepath) === source) return global.__gode_esm_pending.get(filepath);"
 		   "    global.__gode_forget_esm_module(filepath);"
