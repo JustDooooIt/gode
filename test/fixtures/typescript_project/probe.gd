@@ -49,11 +49,63 @@ export default class Root extends Node {
 	var node := Node.new()
 	node.set_script(script)
 	check(node.call("snapshot") == "1/1/101", "Unexpected initial module state")
-	check(script.reload(true) == OK and node.call("snapshot") == "1/2/101", "Soft reload recreated the module")
-	check(script.reload(false) == OK and node.call("snapshot") == "1/3/101", "Hard reload recreated the module")
+	check(script.reload(true) == OK and node.call("snapshot") == "1/1/101", "Soft reload recreated the module")
+	check(script.reload(false) == OK and node.call("snapshot") == "1/2/101", "Hard reload recreated the module")
 	write_file(folder + "value.ts", "export const value = 202;")
 	check(compile_project(true).get("ok", false), "Could not rebuild the changed dependency")
-	check(script.reload(true) == OK and node.call("snapshot") == "2/1/202", "Explicit reload did not refresh a changed dependency")
+	check(script.reload(true) == OK and node.call("snapshot") == "2/2/202", "Explicit reload did not refresh a changed dependency")
+	node.free()
+
+func verify_live_identity() -> void:
+	var path := "res://scripts/identity/house.ts"
+	var source := """import { Node, type Signal } from "godot";
+const saved = globalThis as any;
+export default class House extends Node {
+    ping!: Signal<() => void>;
+    @Export() height: number = 4;
+    columns = new Map<string, number>();
+    count = 0;
+    flag = false;
+    text = "";
+    empty: number | null = null;
+    changed: number = 3;
+    callback = () => { this.count += this.version(); };
+    constructor() { super(); this.height = 20; saved.receiver = this; }
+    version(): number { return 1; }
+    capture(): void {
+        this.height = 50;
+        this.columns.set("x", 7);
+        saved.house = this;
+        saved.lookup = new Map([[this, this.columns]]);
+        saved.keys = new Set([this]);
+        saved.callback = this.callback;
+        saved.signal = this.ping;
+        this.ping.connect(this.callback);
+    }
+    verify(): boolean {
+        this.ping.emit();
+        this.ping.disconnect(this.callback);
+        this.ping.emit();
+        return saved.receiver === this && saved.house === this && saved.house instanceof House &&
+            this.constructor === House && saved.keys.has(this) && saved.lookup.get(this) === this.columns &&
+            this.columns.get("x") === 7 && this.height === 50 && this.count === 2 &&
+            !this.flag && !this.text && this.empty === null && String(this.changed) === "reset" &&
+            saved.callback === this.callback && saved.signal === this.ping;
+    }
+    hard(): boolean { return saved.house === this && this.height === 20 && this.columns.size === 0 &&
+        saved.callback !== this.callback && saved.lookup.get(this) !== this.columns; }
+}"""
+	config(["scripts/identity/*.ts"])
+	write_file(path, source)
+	var script: Script = load(path)
+	var node := Node.new()
+	node.set_script(script)
+	node.call("capture")
+	source = source.replace("return 1;", "return 2;").replace("+= this.version()", "+= 100")
+	source = source.replace("changed: number = 3", "changed: string = 'reset'").replace("flag = false", "flag = true").replace('text = ""', 'text = "new"').replace("null = null", "null = 9")
+	write_file(path, source)
+	check(script.reload(true) == OK and node.call("verify"), "Identity, retained values or signal dispatch changed")
+	check(script.reload(false) == OK and node.call("hard"), "Hard reload must reset fields on the same wrapper")
 	node.free()
 
 func verify_inherited_reload(tool: bool) -> void:
@@ -218,6 +270,7 @@ func run_tests() -> void:
 	check(result.get("ok", false) and not result.get("cached", false), "Changed package declarations did not invalidate the cache")
 
 	verify_module_reuse()
+	verify_live_identity()
 	verify_inherited_reload(true)
 	verify_inherited_reload(false)
 	if not failed:

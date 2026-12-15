@@ -865,9 +865,54 @@ function finish(ok) {
     for (const file of group.changed) if (global.__gode_esm_source_cache.has(file)) blocked.add(file);
   }
 }
+function migrate(ctor, obj, owner, keepState, exported, kept, id) {
+  const proto = Object.getPrototypeOf(obj);
+  const old = describe(proto.constructor).fields;
+  const next = describe(ctor).fields;
+  const descriptors = Object.getOwnPropertyDescriptors(obj);
+  active.undo.push({obj, proto, descriptors, id});
+  const retained = new Map(), nested = [];
+  const exports = new Set(exported), allowed = new Set(kept);
+  for (const [name, shape] of old) {
+    if (!Object.hasOwn(obj, name)) continue;
+    if (keepState && next.has(name)) {
+      if (exports.has(name) ? allowed.has(name) : shape && shape === next.get(name)) {
+        retained.set(name, obj[name]);
+        continue;
+      }
+      const reason = !shape || !next.get(name) ? 'unknown type' : 'incompatible declaration';
+      console.warn('[Gode reload] ' + ctor.name + '.' + name + ' reset: ' + reason);
+    }
+    if (!Reflect.deleteProperty(obj, name)) throw Error('Cannot replace ' + name);
+  }
+  for (const name of allowed) {
+    const parts = name.split('::');
+    if (parts.length === 1) {
+      if (!retained.has(name) && name in obj) retained.set(name, obj[name]);
+    } else if (!retained.has(parts[0])) {
+      const value = parts.reduce((value, key) => value?.[key], descriptors[parts[0]]?.value ?
+        {[parts[0]]: descriptors[parts[0]].value} : obj);
+      nested.push([parts, value]);
+    }
+  }
+  values.set(obj, retained);
+  try {
+    reconstruct(ctor, obj, owner);
+    for (const [key, value] of retained) {
+      if (!Object.is(obj[key], value) && !Reflect.set(obj, key, value)) throw Error('Cannot restore ' + key);
+    }
+    for (const [parts, value] of nested) {
+      const key = parts.pop();
+      const parent = parts.reduce((value, part) => value?.[part], obj);
+      if (parent != null) parent[key] = value;
+    }
+  } finally {
+    values.delete(obj);
+  }
+}
 const values = new WeakMap();
 global.__gode_reload = {
-  reconstruct, check, graph, source, plan, begin, finish,
+  reconstruct, migrate, check, graph, source, plan, begin, finish,
   has: (obj, key) => values.get(obj)?.has(key),
   get: (obj, key) => values.get(obj)?.get(key)
 };

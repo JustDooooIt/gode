@@ -39,7 +39,7 @@ class ScriptInstance {
 private:
 	void register_script_signals();
 	void retain_js_instance(const Napi::Object &p_instance);
-	bool bind_script_signals_to_instance(const Napi::Object &p_instance, const std::string &p_context);
+	bool bind_script_signals_to_instance(const Napi::Object &p_instance, const std::string &p_context, bool p_preserve = false);
 	void notification_bind(Napi::Object instance, int32_t p_what, bool p_reversed);
 	void store_property_value_for_lifetime(const godot::StringName &p_name, const godot::Variant &p_value) const;
 
@@ -66,7 +66,7 @@ public:
 	bool property_get_revert(const godot::StringName &p_name, godot::Variant &r_ret) const;
 	void get_property_state(GDExtensionScriptInstancePropertyStateAdd p_add_func, void *p_userdata) const;
 
-	void reload(const godot::HashSet<godot::StringName> &p_keep);
+	bool reload(const godot::HashSet<godot::StringName> &p_keep, bool p_keep_state);
 
 	void get_property_list(const GDExtensionPropertyInfo *&r_list, uint32_t &r_count) const;
 	void free_property_list(const GDExtensionPropertyInfo *p_list) const;

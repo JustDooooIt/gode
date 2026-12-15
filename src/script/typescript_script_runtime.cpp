@@ -587,7 +587,7 @@ Error TypeScriptScript::reload_instances(const ReloadState &p_previous, bool p_k
 		if (!instance || (!instances.has(instance) && !placeholder_instances.has(instance))) {
 			continue;
 		}
-		instance->reload(keep);
+		if (!instance->reload(keep, p_keep_state)) return FAILED;
 		if (changed && (instances.has(instance) || placeholder_instances.has(instance))) {
 			if (Object *current = ObjectDB::get_instance(owner_id)) {
 				current->notify_property_list_changed();
