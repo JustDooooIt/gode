@@ -1,3 +1,4 @@
+import { testVectorValues } from "./vector_values.js";
 import RuntimeConstructedResource from "./runtime_constructed_resource.js";
 import RuntimeAssignmentResource from "./runtime_assignment_resource.js";
 import RuntimeExportClauseResource from "./runtime_export_clause_resource.js";
@@ -821,6 +822,7 @@ class RuntimeIntegrationTest extends RuntimeSameFileExportBase {
 			nodeAssert.equal(this.get_process_priority(), 5);
 			nodeAssert.throws(() => this.set_process_priority(9223372036854775808n), RangeError);
 			nodeAssert.equal(this.get_process_priority(), 5);
+			testVectorValues();
 			const vector2i = new Vector2i(1, 2);
 			const defaultVector2i = new Vector2i();
 			nodeAssert.equal(defaultVector2i.x, 0);

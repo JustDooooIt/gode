@@ -116,9 +116,12 @@ if(GODE_RUN_CODEGEN)
 		${GODE_CODEGEN_PYTHON_INPUTS}
 		${GODE_CODEGEN_TEMPLATE_INPUTS}
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/requirements.txt"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/vectors.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/compile_vectors.cjs"
 		"${_GODE_EXTENSION_API_JSON}"
 	)
 	list(SORT GODE_CODEGEN_INPUTS)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GODE_CODEGEN_INPUTS})
 
 	set(_GODE_CODEGEN_FINGERPRINT
 		"Python3_EXECUTABLE=${Python3_EXECUTABLE}\n"
@@ -298,6 +301,9 @@ if(GODE_GENERATED_SOURCES)
 	list(REMOVE_ITEM GODE_MANUAL_SOURCES ${GODE_GENERATED_SOURCES})
 endif()
 
+# Explicit dependency also covers incremental builds with localized MSVC include output.
+set_property(SOURCE src/runtime/vector_bridge.cpp APPEND PROPERTY OBJECT_DEPENDS
+	"${CMAKE_CURRENT_SOURCE_DIR}/include/generated/vector_source.gen.h")
 set(GODE_RUNTIME_SOURCES ${GODE_MANUAL_SOURCES} ${GODE_GENERATED_SOURCES})
 set(GODE_EDITOR_BINDINGS_SUPPORTED OFF)
 if(GODE_PLATFORM MATCHES "^(windows|linux|macos|android)$")
@@ -377,8 +383,12 @@ add_library(gode_runtime SHARED ${GODE_RUNTIME_SOURCES})
 set_target_properties(gode_runtime PROPERTIES OUTPUT_NAME "gode_runtime")
 gode_configure_extension_target(gode_runtime "${GODE_RUNTIME_OUTPUT_DIR}")
 if(GODE_UNITY_GENERATED_BINDINGS AND GODE_GENERATED_SOURCES)
+	# Include the binding layout in the unity sources themselves. Old MSVC builds
+	# can lack dependencies on generated headers when the toolchain locale changes.
+	file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/generator/templates/builtin_binding.h.jinja2" GODE_BUILTIN_ABI)
 	set_target_properties(gode_runtime PROPERTIES
 		UNITY_BUILD ON
+		UNITY_BUILD_CODE_BEFORE_INCLUDE "// Gode builtin layout ${GODE_BUILTIN_ABI}"
 		UNITY_BUILD_BATCH_SIZE "${GODE_UNITY_GENERATED_BATCH_SIZE}"
 	)
 	if(GODE_MANUAL_SOURCES)

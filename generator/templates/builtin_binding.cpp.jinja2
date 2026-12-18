@@ -1,6 +1,9 @@
 #include "{{ header_include }}"
 #include "runtime/func_utils.h"
 #include "runtime/value_convert.h"
+{% if js_vector %}
+#include "runtime/vector_bridge.h"
+{% endif %}
 #include <cmath>
 #include <godot_cpp/core/object.hpp>
 {% if vararg_header_include %}
@@ -15,6 +18,9 @@ namespace gode {
 Napi::FunctionReference {{ class_name }}Binding::constructor;
 
 Napi::Object {{ class_name }}Binding::init(Napi::Env env, Napi::Object exports) {
+{% if js_vector %}
+    Napi::Function func = vector_constructor(env, "{{ class_name }}");
+{% else %}
     Napi::Function func = DefineClass(env, "{{ js_class_name }}", {
         {% for method in methods %}
         {% if method.is_static %}
@@ -38,6 +44,7 @@ Napi::Object {{ class_name }}Binding::init(Napi::Env env, Napi::Object exports) 
         {% endfor %}
     });
 
+{% endif %}
     constructor = Napi::Persistent(func);
     constructor.SuppressDestruct();
 
@@ -63,6 +70,7 @@ Napi::Object {{ class_name }}Binding::init(Napi::Env env, Napi::Object exports) 
     return exports;
 }
 
+{% if not js_vector %}
 {{ class_name }}Binding::{{ class_name }}Binding(const Napi::CallbackInfo& info) : Napi::ObjectWrap<{{ class_name }}Binding>(info) {
     Napi::Env env = info.Env();
     if (info.Length() == 0) {
@@ -337,4 +345,5 @@ Napi::Value {{ class_name }}Binding::operator_{{ op_group.name }}(const Napi::Ca
 {% endif %}
 {% endfor %}
 
+{% endif %}
 } // namespace gode
