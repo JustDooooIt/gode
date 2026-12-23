@@ -3,14 +3,6 @@
 #include "vector_source.gen.h"
 #include <godot_cpp/core/object.hpp>
 #include <godot_cpp/variant/builtin_types.hpp>
-#include "builtin/rect2_binding.gen.h"
-#include "builtin/rect2i_binding.gen.h"
-#include "builtin/aabb_binding.gen.h"
-#include "builtin/plane_binding.gen.h"
-#include "builtin/basis_binding.gen.h"
-#include "builtin/projection_binding.gen.h"
-#include "builtin/transform2d_binding.gen.h"
-#include "builtin/transform3d_binding.gen.h"
 #include <cstdlib>
 
 namespace gode {
@@ -83,56 +75,36 @@ void commit_owner(Napi::Env env, uint64_t id, const StringName &property, Path &
 	if (!ok) throw Napi::Error::New(env, "Cannot write vector owner property");
 }
 
-void commit_parent(Napi::Object obj, Path &path, const Variant &scalar);
-template <typename B>
-void update_parent(Napi::Object obj, Path &path, const Variant &scalar) {
-	auto *binding = B::Unwrap(obj);
-	if (!binding) throw Napi::TypeError::New(obj.Env(), "Invalid vector parent");
-	auto local = patch(binding->instance, path, path.size(), scalar, obj.Env());
-	if (binding->owner_object_id) {
-		commit_owner(obj.Env(), binding->owner_object_id, binding->owner_property, path, scalar);
-	} else if (!binding->parent_builtin.IsEmpty()) {
-		path.push_back(binding->parent_property);
-		commit_parent(binding->parent_builtin.Value(), path, scalar);
-	}
-	// Keep each local snapshot independent of newer sibling components.
-	using Builtin = decltype(binding->instance);
-	binding->instance = local.operator Builtin();
-}
-
-void commit_parent(Napi::Object obj, Path &path, const Variant &scalar) {
-#define PARENT(B) if (obj.InstanceOf(B##Binding::constructor.Value())) return update_parent<B##Binding>(obj,path,scalar);
-	PARENT(Rect2) PARENT(Rect2i) PARENT(Transform2D) PARENT(Transform3D)
-	PARENT(Basis) PARENT(AABB) PARENT(Plane) PARENT(Projection)
-#undef PARENT
-	throw Napi::TypeError::New(obj.Env(), "Unsupported vector parent");
-}
-
 Napi::Value commit(const Napi::CallbackInfo &info) {
 	if (instrument) ++metrics.committed;
 	auto property = StringName(info[1].As<Napi::String>().Utf8Value().c_str());
-	Path path{StringName(info[2].As<Napi::String>().Utf8Value().c_str())};
-	auto value = napi_to_godot(info[3]);
-	if (info[0].IsBigInt()) {
-		bool lossless;
-		commit_owner(info.Env(), info[0].As<Napi::BigInt>().Uint64Value(&lossless), property, path, value);
-	} else {
-		path.push_back(property);
-		commit_parent(info[0].As<Napi::Object>(), path, value);
-	}
+	Path path;
+	auto keys = info[2].As<Napi::Array>();
+	for (uint32_t i = keys.Length(); i; --i)
+		path.emplace_back(keys.Get(i - 1).As<Napi::String>().Utf8Value().c_str());
+	bool lossless;
+	commit_owner(info.Env(), info[0].As<Napi::BigInt>().Uint64Value(&lossless), property, path, napi_to_godot(info[3]));
 	return info.Env().Undefined();
 }
 
-// These operations involve native matrix/quaternion types, not JS-only math.
-Napi::Value mixed(const Napi::CallbackInfo &info) {
-	auto lhs = napi_to_godot(info[0]), rhs = napi_to_godot(info[1]);
-	if (info[2].ToBoolean()) return godot_to_napi(info.Env(), lhs.call("outer", rhs));
-	Variant result;
-	bool valid = false;
-	Variant::evaluate(Variant::OP_MULTIPLY, lhs, rhs, result, valid);
-	if (!valid) throw Napi::TypeError::New(info.Env(), "Invalid vector multiply operand");
-	return godot_to_napi(info.Env(), result);
-}
+// Only independent components cross the boundary. Derived properties are computed in JS.
+struct MathLayout {
+	Variant::Type type;
+	const char *name;
+	const char *fields[4];
+};
+constexpr MathLayout layouts[] = {
+	{Variant::RECT2, "Rect2", {"position", "size"}},
+	{Variant::RECT2I, "Rect2i", {"position", "size"}},
+	{Variant::AABB, "AABB", {"position", "size"}},
+	{Variant::PLANE, "Plane", {"normal", "d"}},
+	{Variant::BASIS, "Basis", {"x", "y", "z"}},
+	{Variant::TRANSFORM2D, "Transform2D", {"x", "y", "origin"}},
+	{Variant::TRANSFORM3D, "Transform3D", {"basis", "origin"}},
+	{Variant::PROJECTION, "Projection", {"x", "y", "z", "w"}},
+	{Variant::QUATERNION, "Quaternion", {"x", "y", "z", "w"}},
+	{Variant::COLOR, "Color", {"r", "g", "b", "a"}},
+};
 
 Napi::Value sample(const Napi::CallbackInfo &info) {
 	auto out = Napi::Object::New(info.Env());
@@ -145,10 +117,12 @@ Napi::Value sample(const Napi::CallbackInfo &info) {
 }
 } // namespace
 
-void init_vector_bridge(Napi::Env env) {
-	auto factory = env.RunScript(vector_source).As<Napi::Function>();
-	auto api = factory.Call({Napi::Function::New(env, commit), Napi::Function::New(env, mixed),
-			Napi::String::New(env, vector_signatures), Napi::Boolean::New(env, sizeof(real_t) == 4)}).As<Napi::Object>();
+void init_vector_bridge(Napi::Env env, Napi::Object exports) {
+	std::string source;
+	for (auto chunk : vector_source) source += chunk;
+	auto factory = env.RunScript(source).As<Napi::Function>();
+	auto api = factory.Call({Napi::Function::New(env, commit),
+			Napi::String::New(env, vector_signatures), Napi::Boolean::New(env, sizeof(real_t) == 4), exports}).As<Napi::Object>();
 	bridge = Napi::Persistent(api);
 	bridge.SuppressDestruct();
 	instrument = std::getenv("GODE_VECTOR_METRICS") != nullptr;
@@ -178,7 +152,20 @@ Napi::Value vector_to_js(Napi::Env env, const Variant &value) {
 #define PACK(V,T,N) case Variant::T: return pack(env, value.operator godot::V());
 		VECTOR_KINDS(PACK)
 #undef PACK
-		default: return env.Null();
+		default:
+			for (const auto &layout : layouts) {
+				if (layout.type != value.get_type()) continue;
+				auto result = vector_constructor(env, layout.name).New({});
+				for (auto key : layout.fields) {
+					if (!key) break;
+					bool valid;
+					auto field = value.get_named(key, valid);
+					if (!valid) throw Napi::Error::New(env, "Invalid math layout");
+					result.Set(key, godot_to_napi(env, field));
+				}
+				return result;
+			}
+			return env.Null();
 	}
 }
 
@@ -187,6 +174,30 @@ bool vector_from_js(Napi::Object obj, Variant &out) {
 #define UNPACK(V,T,N) if (obj.InstanceOf(vector_constructor(obj.Env(), #V))) { out = unpack<godot::V>(obj); return true; }
 	VECTOR_KINDS(UNPACK)
 #undef UNPACK
+	for (const auto &layout : layouts) {
+		if (!obj.InstanceOf(vector_constructor(obj.Env(), layout.name))) continue;
+		if (instrument) ++metrics.converted;
+		switch (layout.type) {
+			case Variant::RECT2: out = godot::Rect2(); break;
+			case Variant::RECT2I: out = godot::Rect2i(); break;
+			case Variant::AABB: out = godot::AABB(); break;
+			case Variant::PLANE: out = godot::Plane(); break;
+			case Variant::BASIS: out = godot::Basis(); break;
+			case Variant::TRANSFORM2D: out = godot::Transform2D(); break;
+			case Variant::TRANSFORM3D: out = godot::Transform3D(); break;
+			case Variant::PROJECTION: out = godot::Projection(); break;
+			case Variant::QUATERNION: out = godot::Quaternion(); break;
+			case Variant::COLOR: out = godot::Color(); break;
+			default: return false;
+		}
+		for (auto key : layout.fields) {
+			if (!key) break;
+			bool valid;
+			out.set_named(key, napi_to_godot(obj.Get(key)), valid);
+			if (!valid) throw Napi::TypeError::New(obj.Env(), "Invalid math component");
+		}
+		return true;
+	}
 	return false;
 }
 

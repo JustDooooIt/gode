@@ -1,9 +1,8 @@
 // Compiled at binding generation time and evaluated once per Node environment.
-// The only native callbacks are a property commit and operations involving matrices.
+// Pure math stays in this closure. Only writes to attached engine properties call commit.
 function makeVectors(
-	commit: (owner: unknown, property: string, axis: string, value: number) => void,
-	mixed: (a: unknown, b: unknown, outer: boolean) => unknown,
-	signatures: string, single: boolean,
+	commit: (owner: unknown, property: string, path: string[], value: unknown) => void,
+	signatures: string, single: boolean, nativeTypes: any = {},
 ) {
 	type Integer = number | bigint;
 	type Write = { owner: unknown; property: string };
@@ -66,7 +65,7 @@ function makeVectors(
 		}
 		static put(v: Value, index: number, n: number) {
 			const link = v.#write;
-			if (link) commit(link.owner, link.property, axes[index], n);
+			if (link) propagate(link, [axes[index]], n);
 			if (index === 0) v.#x = n;
 			else if (index === 1) v.#y = n;
 			else if (index === 2) v.#z = n;
@@ -161,7 +160,7 @@ function makeVectors(
 				const s = int32(b);
 				return map(i => (divide ? divi : Math.imul)(get(a,i),s));
 			}
-			if (!integer && !divide && typeof b === "object" && b !== null && !Value.valid(b)) return mixed(a,b,false);
+			if (!integer && !divide && typeof b === "object" && b !== null && !Value.valid(b)) return inverseProduct(a,b);
 			const s = typeof b === "bigint" ? real(Number(int64(b))) : float(b);
 			if (integer) return new types[other](a)[divide ? "divide" : "multiply"](s);
 			return map(i => divide ? get(a,i)/s : get(a,i)*s);
@@ -276,7 +275,7 @@ function makeVectors(
 		method("angle_to",function(b){ return angle(this,b); });
 		method("signed_angle_to",function(b,axis){ return angle(this,b)*(dot(cross(this,b),axis)<0?-1:1); });
 		method("cross",function(b){ return cross(this,b); });
-		method("outer",function(b){ return mixed(this,b,true); });
+		method("outer",function(b){ return new Basis(this.multiply(b.x),this.multiply(b.y),this.multiply(b.z)); });
 		method("project",function(b){ return b.multiply(dot(this,b)/dot(b,b)); });
 		method("slide",function(n){ return this.subtract(n.multiply(dot(this,n))); });
 		method("reflect",function(n){ return n.multiply(2*dot(this,n)).subtract(this); });
@@ -330,5 +329,6 @@ function makeVectors(
 		}, Vector);
 	}
 	for (const name of Object.keys(api)) define(name);
-	return Object.assign(types,{attach: Value.attach, isVector: Value.valid});
+	/* MATH_MODULES */
+	return Object.assign(types,{attach, isVector: (v:any) => Value.valid(v) || Composite.valid(v)});
 }

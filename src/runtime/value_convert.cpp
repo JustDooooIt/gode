@@ -646,16 +646,7 @@ void bind_builtin_owner_property(const Napi::Value &value, godot::Object *owner,
 	Napi::Object obj = value.As<Napi::Object>();
 
 	if (attach_vector(obj, Napi::BigInt::New(obj.Env(), uint64_t(owner->get_instance_id())), property)) return;
-	BIND_OWNER_TO_BUILTIN(Rect2Binding)
-	BIND_OWNER_TO_BUILTIN(Rect2iBinding)
-	BIND_OWNER_TO_BUILTIN(Transform2DBinding)
-	BIND_OWNER_TO_BUILTIN(PlaneBinding)
-	BIND_OWNER_TO_BUILTIN(QuaternionBinding)
-	BIND_OWNER_TO_BUILTIN(AABBBinding)
-	BIND_OWNER_TO_BUILTIN(BasisBinding)
-	BIND_OWNER_TO_BUILTIN(Transform3DBinding)
-	BIND_OWNER_TO_BUILTIN(ProjectionBinding)
-	BIND_OWNER_TO_BUILTIN(ColorBinding)
+
 	BIND_OWNER_TO_BUILTIN(NodePathBinding)
 	BIND_OWNER_TO_BUILTIN(RIDBinding)
 }
@@ -666,17 +657,6 @@ void bind_builtin_parent_property(const Napi::Value &value, const Napi::Object &
 	}
 	Napi::Object obj = value.As<Napi::Object>();
 
-	if (attach_vector(obj, parent, property)) return;
-	BIND_PARENT_TO_BUILTIN(Rect2Binding)
-	BIND_PARENT_TO_BUILTIN(Rect2iBinding)
-	BIND_PARENT_TO_BUILTIN(Transform2DBinding)
-	BIND_PARENT_TO_BUILTIN(PlaneBinding)
-	BIND_PARENT_TO_BUILTIN(QuaternionBinding)
-	BIND_PARENT_TO_BUILTIN(AABBBinding)
-	BIND_PARENT_TO_BUILTIN(BasisBinding)
-	BIND_PARENT_TO_BUILTIN(Transform3DBinding)
-	BIND_PARENT_TO_BUILTIN(ProjectionBinding)
-	BIND_PARENT_TO_BUILTIN(ColorBinding)
 	BIND_PARENT_TO_BUILTIN(NodePathBinding)
 	BIND_PARENT_TO_BUILTIN(RIDBinding)
 }
@@ -815,23 +795,21 @@ Napi::Value godot_to_napi(Napi::Env env, godot::Variant variant) {
 
 		case godot::Variant::VECTOR2:
 		case godot::Variant::VECTOR2I:
-			return vector_to_js(env, variant);
-			BIND_BUILTIN_TO_NAPI(RECT2, Rect2Binding)
-			BIND_BUILTIN_TO_NAPI(RECT2I, Rect2iBinding)
+		case godot::Variant::RECT2:
+		case godot::Variant::RECT2I:
 		case godot::Variant::VECTOR3:
 		case godot::Variant::VECTOR3I:
-			return vector_to_js(env, variant);
-			BIND_BUILTIN_TO_NAPI(TRANSFORM2D, Transform2DBinding)
+		case godot::Variant::TRANSFORM2D:
 		case godot::Variant::VECTOR4:
 		case godot::Variant::VECTOR4I:
+		case godot::Variant::PLANE:
+		case godot::Variant::QUATERNION:
+		case godot::Variant::AABB:
+		case godot::Variant::BASIS:
+		case godot::Variant::TRANSFORM3D:
+		case godot::Variant::PROJECTION:
+		case godot::Variant::COLOR:
 			return vector_to_js(env, variant);
-			BIND_BUILTIN_TO_NAPI(PLANE, PlaneBinding)
-			BIND_BUILTIN_TO_NAPI(QUATERNION, QuaternionBinding)
-			BIND_BUILTIN_TO_NAPI(AABB, AABBBinding)
-			BIND_BUILTIN_TO_NAPI(BASIS, BasisBinding)
-			BIND_BUILTIN_TO_NAPI(TRANSFORM3D, Transform3DBinding)
-			BIND_BUILTIN_TO_NAPI(PROJECTION, ProjectionBinding)
-			BIND_BUILTIN_TO_NAPI(COLOR, ColorBinding)
 			BIND_BUILTIN_TO_NAPI(NODE_PATH, NodePathBinding)
 			BIND_BUILTIN_TO_NAPI(RID, RIDBinding)
 			BIND_BUILTIN_TO_NAPI(SIGNAL, SignalBinding)
@@ -902,21 +880,10 @@ godot::Variant napi_to_godot(Napi::Value value) {
 	} else if (value.IsObject()) {
 		Napi::Object obj = value.As<Napi::Object>();
 
-		godot::Variant vector;
-		if (vector_from_js(obj, vector)) return vector;
+		godot::Variant math_value;
+		if (vector_from_js(obj, math_value)) return math_value;
 		BIND_NAPI_TO_BUILTIN(StringBinding)
 		BIND_NAPI_TO_BUILTIN(StringNameBinding)
-		BIND_NAPI_TO_BUILTIN(NodePathBinding)
-		BIND_NAPI_TO_BUILTIN(Rect2Binding)
-		BIND_NAPI_TO_BUILTIN(Rect2iBinding)
-		BIND_NAPI_TO_BUILTIN(Transform2DBinding)
-		BIND_NAPI_TO_BUILTIN(PlaneBinding)
-		BIND_NAPI_TO_BUILTIN(QuaternionBinding)
-		BIND_NAPI_TO_BUILTIN(AABBBinding)
-		BIND_NAPI_TO_BUILTIN(BasisBinding)
-		BIND_NAPI_TO_BUILTIN(Transform3DBinding)
-		BIND_NAPI_TO_BUILTIN(ProjectionBinding)
-		BIND_NAPI_TO_BUILTIN(ColorBinding)
 		BIND_NAPI_TO_BUILTIN(NodePathBinding)
 		BIND_NAPI_TO_BUILTIN(RIDBinding)
 		BIND_NAPI_TO_BUILTIN(CallableBinding)

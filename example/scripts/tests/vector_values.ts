@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { GD, Node3D, Vector2, Vector2i, Vector3, Vector3i, Vector4, Vector4i,
-	Basis, Projection, Rect2i, Transform2D, Transform3D, PackedVector4Array, PackedVector2Array } from "godot";
+	Rect2, AABB, Plane, Quaternion, Color, StyleBoxFlat, PackedVector3Array, Basis, Projection, Rect2i, Transform2D, Transform3D, PackedVector4Array, PackedVector2Array } from "godot";
 
 type Counts = Record<"returned"|"converted"|"attached"|"committed", number>;
 
 export function testVectorValues() {
 	const sample = (globalThis as {__gode_vector_metrics?: () => Counts}).__gode_vector_metrics;
 	const values = [new Vector2(1,2),new Vector2i(-7,5),new Vector3(2,3,4),new Vector3i(2,3,4),
-		new Vector4(1,2,3,4), new Vector4i(1,2,3,4)];
+		new Vector4(1,2,3,4), new Vector4i(1,2,3,4),
+		new Rect2(1,2,3,4), new Rect2i(1,2,3,4), new AABB(Vector3.UP,Vector3.ONE),
+		new Plane(Vector3.UP,3), new Quaternion(1,2,3,4), new Color(0.2,0.3,0.4,0.5),
+		new Basis(Vector3.UP,Vector3.RIGHT,Vector3.BACK),new Transform2D(0,Vector2.RIGHT),
+		new Transform3D(Basis.IDENTITY,Vector3.UP),new Projection()];
 	for (const v of values) {
 		const copy = GD.bytes_to_var(GD.var_to_bytes(v));
 		assert.ok(copy instanceof v.constructor);
@@ -44,8 +48,22 @@ export function testVectorValues() {
 	const r = new Rect2i(1,2,3,4);
 	r.position.x = 6;
 	assert.equal(r.position.x,6);
+	const packed = new PackedVector3Array([Vector3.UP]);
+	const moved = new Transform3D(Basis.IDENTITY,Vector3.RIGHT);
+	assert.ok(moved.multiply([Vector3.UP]).get(0).equal(new Vector3(1,1,0)));
+	assert.ok(moved.multiply(packed).get(0).equal(new Vector3(1,1,0)));
+	assert.ok(packed.multiply(moved).get(0).equal(new Vector3(-1,1,0)));
+	const style = new StyleBoxFlat();
+	style.bg_color = new Color(1,0,0,1);
+	const oldColor = style.bg_color;
+	style.bg_color.g = 0.5;
+	oldColor.a = 0.25;
+	assert.equal(style.bg_color.g,0.5);
+	assert.equal(style.bg_color.a,0.25);
+	assert.equal(oldColor.g,0);
 	const node = new Node3D();
 	const stale = node.position;
+	const staleColumn = node.transform.basis.y;
 	try {
 		node.position = new Vector3(1,2,3);
 		sample?.();
@@ -57,6 +75,10 @@ export function testVectorValues() {
 		}
 		for (let j=0;j<100;j++) {
 			assert.equal(old.y,2);
+			assert.ok(Vector3.RIGHT.outer(Vector3.UP).y.equal(Vector3.RIGHT));
+			assert.ok(new Quaternion().multiply(Vector3.UP).equal(Vector3.UP));
+			assert.ok(moved.inverse().multiply(moved).equal(Transform3D.IDENTITY));
+			assert.equal(Color.html("#abc").to_html(false),"aabbcc");
 			assert.equal(Vector2.RIGHT.add(Vector2.UP).x,1);
 			assert.equal(Vector2i.ONE.muli(3).x,3);
 			assert.equal(old.add(Vector3.RIGHT).normalized().is_normalized(),true);
@@ -99,5 +121,7 @@ export function testVectorValues() {
 	}
 	assert.throws(()=>{ stale.x = 9; }, /deleted/);
 	assert.equal(stale.x,0);
+	assert.throws(()=>{ staleColumn.x = 3; }, /deleted/);
+	assert.equal(staleColumn.x,0);
 	GD.print("[GodeTest] vector values passed");
 }

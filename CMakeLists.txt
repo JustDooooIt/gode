@@ -117,6 +117,14 @@ if(GODE_RUN_CODEGEN)
 		${GODE_CODEGEN_TEMPLATE_INPUTS}
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/requirements.txt"
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/vectors.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/math_values.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/geometry.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/rotations.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/transforms.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/projection.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/color.ts"
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/okhsl.ts"
+		"${GODOT_CPP_DIR}/include/godot_cpp/variant/color_names.inc.hpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/compile_vectors.cjs"
 		"${_GODE_EXTENSION_API_JSON}"
 	)
