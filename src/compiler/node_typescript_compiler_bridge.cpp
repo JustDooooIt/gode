@@ -44,19 +44,9 @@ Napi::Value read_project_directory(const Napi::CallbackInfo &info) {
 	return godot_to_napi(info.Env(), entries);
 }
 
-godot::Dictionary call_typescript_compiler(const char *function_name, const godot::Variant &argument, bool collect_sources = false) {
-	if (!NodeRuntime::is_running()) {
-		NodeRuntime::init_once();
-	}
-
-	if (NodeRuntime::napi_environment == nullptr) {
-		return make_typescript_compile_failure("Node runtime is not ready for TypeScript compilation.");
-	}
-
+godot::Dictionary invoke_typescript_compiler(const char *function_name, const godot::Variant &argument, bool collect_sources) {
 	auto *isolate = NodeRuntime::isolate;
 	auto napi_environment = NodeRuntime::napi_environment;
-	v8::Locker locker(isolate);
-	v8::Isolate::Scope isolate_scope(isolate);
 	v8::HandleScope handle_scope(isolate);
 
 	v8::Local<v8::Context> context = NodeRuntime::node_context.Get(isolate);
@@ -99,6 +89,26 @@ godot::Dictionary call_typescript_compiler(const char *function_name, const godo
 		return make_typescript_compile_failure("TypeScript compiler returned an invalid result.");
 	}
 	return converted;
+}
+
+godot::Dictionary call_typescript_compiler(const char *function_name, const godot::Variant &argument, bool collect_sources = false) {
+	if (!NodeRuntime::is_running()) {
+		NodeRuntime::init_once();
+	}
+	if (NodeRuntime::napi_environment == nullptr) {
+		return make_typescript_compile_failure("Node runtime is not ready for TypeScript compilation.");
+	}
+
+	auto *isolate = NodeRuntime::isolate;
+	v8::Locker locker(isolate);
+	v8::Isolate::Scope isolate_scope(isolate);
+	godot::Dictionary result = invoke_typescript_compiler(function_name, argument, collect_sources);
+	// Release the full project's temporary ASTs after the compiler handles expire.
+	// Source discovery also runs on cache hits and must stay cheap.
+	if (!collect_sources) {
+		isolate->LowMemoryNotification();
+	}
+	return result;
 }
 
 } // namespace
