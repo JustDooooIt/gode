@@ -7,6 +7,13 @@
 
 namespace gode {
 
+{% if js_math %}
+// Constructor identity for generated overload checks.
+struct {{ class_name }}Binding {
+    static Napi::FunctionReference constructor;
+    static Napi::Object init(Napi::Env env, Napi::Object exports);
+};
+{% else %}
 // Auto-generated bindings for {{ class_name }}
 class {{ class_name }}Binding : public Napi::ObjectWrap<{{ class_name }}Binding> {
 	friend class ScriptInstance;
@@ -53,6 +60,7 @@ public:
     {% endfor %}
 };
 
+{% endif %}
 } // namespace gode
 
 #endif // GODE_{{ class_name|upper }}_BINDING_GEN_H

@@ -248,6 +248,8 @@ class DtsGenerator(CodeGenerator):
         return 'GDDictionary<K, V> | { [key: string]: V } | Map<K, V>'
 
     def _builtin_constructor_param_overrides(self, ts_name: str, arguments: list) -> dict:
+        if ts_name == 'Transform3D':
+            return {arg['name']: 'Basis | Quaternion' for arg in arguments if arg['type'] == 'Basis'}
         if ts_name == 'GDArray':
             overrides = {}
             for arg in arguments:
@@ -269,6 +271,8 @@ class DtsGenerator(CodeGenerator):
         return {}
 
     def _builtin_method_param_overrides(self, ts_name: str, method_name: str, arguments: list) -> dict:
+        if ts_name == 'Basis':
+            return {arg['name']: 'Basis | Quaternion' for arg in arguments if arg['type'] == 'Basis'}
         if ts_name == 'GDArray':
             overrides = {}
             for arg in arguments:
@@ -441,9 +445,22 @@ class DtsGenerator(CodeGenerator):
             params = self._format_params(args, param_overrides) if args else ''
             self._append_unique_line(lines, body_seen, f'{ind2}constructor({params});')
 
+        integer_vector = ts_name in {"Vector2i", "Vector3i", "Vector4i"}
+        if integer_vector:
+            for method in ("muli", "divi"):
+                lines.append(f'{ind2}{method}(scalar: number | bigint): {ts_name};')
+
         # Members (instance properties)
         for member in cls_data.get('members', []):
             ts_type = self._type_to_ts_with_meta(member['type'], meta=member.get('meta', ''))
+            if integer_vector:
+                lines.append(f'{ind2}get {member["name"]}(): number;')
+                lines.append(f'{ind2}set {member["name"]}(value: number | bigint);')
+                continue
+            if ts_name == 'Transform3D' and member['name'] == 'basis':
+                lines.append(f'{ind2}get basis(): Basis;')
+                lines.append(f'{ind2}set basis(value: Basis | Quaternion);')
+                continue
             self._append_unique_line(lines, body_seen, f'{ind2}{member["name"]}: {ts_type};')
 
         # Constants
@@ -486,6 +503,8 @@ class DtsGenerator(CodeGenerator):
             right_type = operator.get('right_type')
             if right_type == 'int' and 'float' in operator_types.get(op_name, set()):
                 right_ts_type = 'bigint'
+            elif ts_name == 'Basis' and op_name == 'multiply' and right_type == 'Basis':
+                right_ts_type = 'Basis | Quaternion'
             else:
                 right_ts_type = self._type_to_ts(right_type, is_input=True) if right_type else ''
             params = f'right: {right_ts_type}' if right_type else ''

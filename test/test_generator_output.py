@@ -171,17 +171,12 @@ class GeneratorOutputTests(unittest.TestCase):
 		self.assertEqual('gode::godot_to_napi(info.Env(), godot::StringName("Master"))', default_arg_napi_expr({"type": "StringName", "default_value": '&"Master"'}))
 		self.assertEqual('gode::godot_to_napi(info.Env(), godot::NodePath("root"))', default_arg_napi_expr({"type": "NodePath", "default_value": '^"root"'}))
 
-	def test_builtin_compatibility_table_covers_color_okhsl(self):
-		from generator.utils.builtin_compat import builtin_member_compat, builtin_method_compat
+	def test_math_types_include_complete_vector_family(self):
+		from generator.builtin_classes_generator import MATH_TYPES, VECTOR_TYPES
 
-		method = builtin_method_compat("Color", "from_ok_hsl")
-		self.assertEqual("gode::color_okhsl_compat::from_ok_hsl", method["function"])
-
-		for member in ("ok_hsl_h", "ok_hsl_s", "ok_hsl_l"):
-			compat = builtin_member_compat("Color", member)
-			self.assertEqual("runtime/color_okhsl_compat.h", compat["include"])
-			self.assertIn(member, compat["getter"])
-			self.assertIn(member, compat["setter"])
+		self.assertEqual(len(MATH_TYPES), 16)
+		self.assertTrue(VECTOR_TYPES < MATH_TYPES)
+		self.assertIn("Color", MATH_TYPES)
 
 	def test_extension_api_loader_fails_fast_for_missing_or_incomplete_api(self):
 		from generator.utils import api_data

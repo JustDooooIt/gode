@@ -10,7 +10,9 @@
 git submodule update --init --recursive
 ```
 
-- 已安装 CMake、Python 和生成器依赖：
+- 已安装 CMake、Python 和 Node.js 24。生成绑定时，`node` 需要在 `PATH` 中，用于将 TypeScript 数学实现嵌入原生库。运行插件和导出的游戏无需单独安装 Node.js。
+
+安装 Python 生成器依赖
 
 ```bash
 python -m pip install -r generator/requirements.txt
