@@ -1,5 +1,6 @@
 #include "register_builtin.gen.h"
 #include "runtime/value_convert.h"
+#include "runtime/vector_bridge.h"
 
 // Builtins
 {% for item in builtins %}
@@ -9,6 +10,7 @@
 namespace gode {
 
 void register_builtin(Napi::Env env, Napi::Object exports) {
+    init_vector_bridge(env, exports);
     // Register Builtins
     {% for item in builtins %}
     {{ item.class_name }}Binding::init(env, exports);
@@ -27,6 +29,7 @@ void register_builtin(Napi::Env env, Napi::Object exports) {
 }
 
 void reset_builtin_references() {
+    reset_vector_bridge();
     {% for item in builtins %}
     if (!{{ item.class_name }}Binding::constructor.IsEmpty()) {
         {{ item.class_name }}Binding::constructor.Reset();

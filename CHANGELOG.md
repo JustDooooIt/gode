@@ -1,3 +1,14 @@
+## 2.5.0
+
+- Improved chained TypeScript calculations for vectors, geometry, rotations, transforms, projections, and colors.
+- Editing one component of a position, transform, or color now preserves the latest values of the other components.
+- Added `muli()` and `divi()` for integer vectors with `number` and `bigint` inputs.
+- Invalid types and out-of-range integers now raise an error and leave math properties unchanged.
+- Updated TypeScript declarations for `Basis` and `Transform3D` to accept quaternions.
+- Corrected dimensions and field of view for off-center frustums and orthographic projections.
+- Fixed `looking_at()` when the target direction is parallel to the up vector.
+- Fixed hue shifts when increasing the OKHSL saturation of gray colors.
+
 ## 2.4.9
 
 - Fixed compilation of explicitly imported scripts.
