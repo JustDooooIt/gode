@@ -1,4 +1,6 @@
 import configparser
+import functools
+import subprocess
 import json
 import pathlib
 import re
@@ -11,6 +13,13 @@ EXAMPLE_ROOT = ROOT / "example"
 EXTENSION_API_PATH = ROOT / "third/godot-cpp/gdextension/extension_api.json"
 SKIPPED_BUILTIN_CLASSES = {"Nil", "void", "bool", "int", "float"}
 JS_MAX_SAFE_INTEGER = 9007199254740991
+
+
+@functools.lru_cache(maxsize=1)
+def js_vectors():
+	return json.loads(subprocess.check_output(
+		["node", str(ROOT / "test/vector_values.cjs")], cwd=ROOT, encoding="utf-8"
+	))
 
 
 def res_path_to_file(path: str) -> pathlib.Path:
@@ -2521,12 +2530,14 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		self.assertIn("gode::throw_arg_count_error(info.Env(), info.Length(), 1, 1);", template)
 		self.assertIn("gode::throw_arg_count_error(info.Env(), info.Length(), 0, 0);", template)
 
-		self.assertIn("No matching constructor overload for Vector2i", vector2i_source)
+		self.assertIn('vector_constructor(env, "Vector2i")', vector2i_source)
 		self.assertIn("No matching constructor overload for GDArray", array_source)
 		self.assertIn("No matching constructor overload for PackedInt32Array", packed_source)
-		self.assertIn("info[0].IsNumber() || info[0].IsBigInt()", vector2i_source)
-		self.assertIn("gode::throw_arg_count_error(info.Env(), info.Length(), 1, 1);", vector2i_source)
-		self.assertIn("gode::throw_arg_count_error(info.Env(), info.Length(), 0, 0);", vector2i_source)
+		# The Node probe exercises real invalid calls, including arity and BigInt.
+		self.assertEqual(set(js_vectors()), {f"Vector{n}{suffix}" for n in (2, 3, 4) for suffix in ("", "i")})
+		for name in js_vectors():
+			header = ROOT / "include/generated/builtin" / f"{to_snake_case(name)}_binding.gen.h"
+			self.assertNotIn("ObjectWrap", header.read_text(encoding="utf-8"))
 
 		for token in (
 			"new Vector2i(1)",
@@ -2828,6 +2839,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 				rf'InstanceMethod\("([^"]+)",\s*&{re.escape(class_name)}Binding::operator_',
 				source,
 			)))
+			if class_name in js_vectors():
+				runtime = sorted(set(expected).intersection(js_vectors()[class_name]["instance"]))
 			if runtime != expected:
 				mismatches.append(f"{class_name} runtime operators expected {expected} got {runtime}")
 
@@ -2925,6 +2938,9 @@ class RepositoryIntegrityTests(unittest.TestCase):
 				if f"constructor({params});" not in body:
 					mismatches.append(f"{class_name} constructor({params}) missing dts declaration")
 
+				if class_name in js_vectors():
+					self.assertIn([a["type"] for a in args], js_vectors()[class_name]["constructors"])
+					continue
 				if f"if (info.Length() == {len(args)}" not in source:
 					mismatches.append(f"{class_name} constructor arity {len(args)} missing runtime branch")
 				for index, arg in enumerate(args):
@@ -2971,6 +2987,9 @@ class RepositoryIntegrityTests(unittest.TestCase):
 					source_has_method = f'InstanceMethod("{method_name}", &{class_name}Binding::' in source
 					static_prefix = ""
 
+				if class_name in js_vectors():
+					kind = "static" if method.get("is_static") else "instance"
+					source_has_method = method_name in js_vectors()[class_name][kind]
 				dts_method_name = member_name(method_name)
 				dts_has_method = re.search(
 					rf"^\s+{static_prefix}{re.escape(dts_method_name)}\(",

@@ -1,4 +1,7 @@
+import json
 import os
+import subprocess
+from pathlib import Path
 
 from .base_generator import CodeGenerator
 from .utils.api_data import load_extension_api_json
@@ -18,6 +21,9 @@ from .utils.type_mappings import (
     get_cpp_type,
     js_class_name as get_js_class_name,
 )
+
+VECTOR_TYPES = {f"Vector{n}{suffix}" for n in (2, 3, 4) for suffix in ("", "i")}
+
 
 def napi_match_expr(type_name, index, allow_number_for_int=True):
     value = f"info[{index}]"
@@ -109,6 +115,9 @@ class BuiltinClassGenerator(CodeGenerator):
     def run(self):
         api_data = load_extension_api_json(required_keys=("builtin_classes",))
             
+        # Bundle the implementation with the extension, including exported games.
+        self.generate_vectors(api_data["builtin_classes"])
+
         # Collect refcounted classes
         refcounted_classes = set()
         if 'classes' in api_data:
@@ -385,6 +394,7 @@ class BuiltinClassGenerator(CodeGenerator):
 
             context = {
                 'js_class_name': js_class_name,
+                'js_vector': class_name in VECTOR_TYPES,
                 'class_name': class_name,
                 'methods': methods,
                 'vararg_methods': vararg_methods,
@@ -426,3 +436,26 @@ class BuiltinClassGenerator(CodeGenerator):
             source_rel_path = os.path.join('builtin', f"{snake_name}_binding.gen.cpp")
             source_file = source_rel_path
             self.render('builtin_binding.cpp.jinja2', context, source_file, 'src_dir')
+
+
+    def generate_vectors(self, classes):
+        signatures = {}
+        for cls in classes:
+            if cls["name"] in VECTOR_TYPES:
+                signatures[cls["name"]] = {
+                    m["name"]: [a["type"] + ("?" if "default_value" in a else "")
+                                for a in m.get("arguments", [])]
+                    for m in cls.get("methods", [])
+                }
+        root = Path(__file__).resolve().parent
+        source = subprocess.check_output(
+            ["node", str(root / "compile_vectors.cjs")], cwd=root, encoding="utf-8")
+        script = "(function() {\n" + source + "\nreturn makeVectors; })()"
+        # Split literals to stay below MSVC's individual string limit.
+        def literal(s):
+            return "\n".join(json.dumps(s[i:i+4000]) for i in range(0,len(s),4000))
+        self.write_file_if_changed(
+            os.path.join(self.output_dirs["include_dir"], "vector_source.gen.h"),
+            "#pragma once\nstatic constexpr char vector_source[] =\n" + literal(script) +
+            ";\nstatic constexpr char vector_signatures[] =\n" +
+            literal(json.dumps(signatures, separators=(",",":"))) + ";\n")

@@ -441,9 +441,18 @@ class DtsGenerator(CodeGenerator):
             params = self._format_params(args, param_overrides) if args else ''
             self._append_unique_line(lines, body_seen, f'{ind2}constructor({params});')
 
+        integer_vector = ts_name in {"Vector2i", "Vector3i", "Vector4i"}
+        if integer_vector:
+            for method in ("muli", "divi"):
+                lines.append(f'{ind2}{method}(scalar: number | bigint): {ts_name};')
+
         # Members (instance properties)
         for member in cls_data.get('members', []):
             ts_type = self._type_to_ts_with_meta(member['type'], meta=member.get('meta', ''))
+            if integer_vector:
+                lines.append(f'{ind2}get {member["name"]}(): number;')
+                lines.append(f'{ind2}set {member["name"]}(value: number | bigint);')
+                continue
             self._append_unique_line(lines, body_seen, f'{ind2}{member["name"]}: {ts_type};')
 
         # Constants

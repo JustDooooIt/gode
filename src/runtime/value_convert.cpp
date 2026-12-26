@@ -1,3 +1,4 @@
+#include "runtime/vector_bridge.h"
 #include "runtime/value_convert.h"
 #include "script/typescript_script.h"
 #include <godot_cpp/classes/resource_loader.hpp>
@@ -644,15 +645,10 @@ void bind_builtin_owner_property(const Napi::Value &value, godot::Object *owner,
 	}
 	Napi::Object obj = value.As<Napi::Object>();
 
-	BIND_OWNER_TO_BUILTIN(Vector2Binding)
-	BIND_OWNER_TO_BUILTIN(Vector2iBinding)
+	if (attach_vector(obj, Napi::BigInt::New(obj.Env(), uint64_t(owner->get_instance_id())), property)) return;
 	BIND_OWNER_TO_BUILTIN(Rect2Binding)
 	BIND_OWNER_TO_BUILTIN(Rect2iBinding)
-	BIND_OWNER_TO_BUILTIN(Vector3Binding)
-	BIND_OWNER_TO_BUILTIN(Vector3iBinding)
 	BIND_OWNER_TO_BUILTIN(Transform2DBinding)
-	BIND_OWNER_TO_BUILTIN(Vector4Binding)
-	BIND_OWNER_TO_BUILTIN(Vector4iBinding)
 	BIND_OWNER_TO_BUILTIN(PlaneBinding)
 	BIND_OWNER_TO_BUILTIN(QuaternionBinding)
 	BIND_OWNER_TO_BUILTIN(AABBBinding)
@@ -670,15 +666,10 @@ void bind_builtin_parent_property(const Napi::Value &value, const Napi::Object &
 	}
 	Napi::Object obj = value.As<Napi::Object>();
 
-	BIND_PARENT_TO_BUILTIN(Vector2Binding)
-	BIND_PARENT_TO_BUILTIN(Vector2iBinding)
+	if (attach_vector(obj, parent, property)) return;
 	BIND_PARENT_TO_BUILTIN(Rect2Binding)
 	BIND_PARENT_TO_BUILTIN(Rect2iBinding)
-	BIND_PARENT_TO_BUILTIN(Vector3Binding)
-	BIND_PARENT_TO_BUILTIN(Vector3iBinding)
 	BIND_PARENT_TO_BUILTIN(Transform2DBinding)
-	BIND_PARENT_TO_BUILTIN(Vector4Binding)
-	BIND_PARENT_TO_BUILTIN(Vector4iBinding)
 	BIND_PARENT_TO_BUILTIN(PlaneBinding)
 	BIND_PARENT_TO_BUILTIN(QuaternionBinding)
 	BIND_PARENT_TO_BUILTIN(AABBBinding)
@@ -822,15 +813,18 @@ Napi::Value godot_to_napi(Napi::Env env, godot::Variant variant) {
 			return godot_dictionary_to_napi(env, godot_dictionary);
 		}
 
-			BIND_BUILTIN_TO_NAPI(VECTOR2, Vector2Binding)
-			BIND_BUILTIN_TO_NAPI(VECTOR2I, Vector2iBinding)
+		case godot::Variant::VECTOR2:
+		case godot::Variant::VECTOR2I:
+			return vector_to_js(env, variant);
 			BIND_BUILTIN_TO_NAPI(RECT2, Rect2Binding)
 			BIND_BUILTIN_TO_NAPI(RECT2I, Rect2iBinding)
-			BIND_BUILTIN_TO_NAPI(VECTOR3, Vector3Binding)
-			BIND_BUILTIN_TO_NAPI(VECTOR3I, Vector3iBinding)
+		case godot::Variant::VECTOR3:
+		case godot::Variant::VECTOR3I:
+			return vector_to_js(env, variant);
 			BIND_BUILTIN_TO_NAPI(TRANSFORM2D, Transform2DBinding)
-			BIND_BUILTIN_TO_NAPI(VECTOR4, Vector4Binding)
-			BIND_BUILTIN_TO_NAPI(VECTOR4I, Vector4iBinding)
+		case godot::Variant::VECTOR4:
+		case godot::Variant::VECTOR4I:
+			return vector_to_js(env, variant);
 			BIND_BUILTIN_TO_NAPI(PLANE, PlaneBinding)
 			BIND_BUILTIN_TO_NAPI(QUATERNION, QuaternionBinding)
 			BIND_BUILTIN_TO_NAPI(AABB, AABBBinding)
@@ -908,18 +902,14 @@ godot::Variant napi_to_godot(Napi::Value value) {
 	} else if (value.IsObject()) {
 		Napi::Object obj = value.As<Napi::Object>();
 
+		godot::Variant vector;
+		if (vector_from_js(obj, vector)) return vector;
 		BIND_NAPI_TO_BUILTIN(StringBinding)
 		BIND_NAPI_TO_BUILTIN(StringNameBinding)
 		BIND_NAPI_TO_BUILTIN(NodePathBinding)
-		BIND_NAPI_TO_BUILTIN(Vector2Binding)
-		BIND_NAPI_TO_BUILTIN(Vector2iBinding)
 		BIND_NAPI_TO_BUILTIN(Rect2Binding)
 		BIND_NAPI_TO_BUILTIN(Rect2iBinding)
-		BIND_NAPI_TO_BUILTIN(Vector3Binding)
-		BIND_NAPI_TO_BUILTIN(Vector3iBinding)
 		BIND_NAPI_TO_BUILTIN(Transform2DBinding)
-		BIND_NAPI_TO_BUILTIN(Vector4Binding)
-		BIND_NAPI_TO_BUILTIN(Vector4iBinding)
 		BIND_NAPI_TO_BUILTIN(PlaneBinding)
 		BIND_NAPI_TO_BUILTIN(QuaternionBinding)
 		BIND_NAPI_TO_BUILTIN(AABBBinding)

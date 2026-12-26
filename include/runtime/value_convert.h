@@ -17,6 +17,7 @@
 namespace gode {
 extern Napi::Value godot_to_napi(Napi::Env env, godot::Variant variant);
 extern godot::Variant napi_to_godot(Napi::Value value);
+template <class V> V read_vector(Napi::Value value);
 Napi::Value godot_int_to_napi(Napi::Env env, int64_t value);
 Napi::Value godot_uint_to_napi(Napi::Env env, uint64_t value);
 bool godot_array_length_to_uint32(Napi::Env env, int64_t length, const char *context, uint32_t &out_length);
@@ -314,7 +315,11 @@ template <typename T>
 std::remove_const_t<std::remove_reference_t<T>> napi_to_godot(Napi::Value value) {
 	using ClearType = std::remove_const_t<std::remove_reference_t<T>>;
 
-	if constexpr (std::is_same_v<ClearType, bool>) {
+	if constexpr (std::is_same_v<ClearType, godot::Vector2> || std::is_same_v<ClearType, godot::Vector2i> ||
+			std::is_same_v<ClearType, godot::Vector3> || std::is_same_v<ClearType, godot::Vector3i> ||
+			std::is_same_v<ClearType, godot::Vector4> || std::is_same_v<ClearType, godot::Vector4i>) {
+		return read_vector<ClearType>(value);
+	} else if constexpr (std::is_same_v<ClearType, bool>) {
 		return napi_to_godot_bool(value);
 	} else if constexpr (std::is_integral_v<ClearType>) {
 		if constexpr (std::is_signed_v<ClearType>) {
