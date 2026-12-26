@@ -26,5 +26,13 @@ func _init() -> void:
 			var count := 2 if value is Vector2 else (3 if value is Vector3 else 4)
 			for j in count:
 				result.append(value[j])
+		var shift := i / 16.0
+		var shifted := Projection.create_orthogonal(-2 + shift, 1 + shift, 0.5 - shift, 3 - shift, 0.1, 10)
+		if i % 2:
+			shifted = Projection.create_frustum(-2 + shift, 1 + shift, 0.5 - shift, 3 - shift, 0.1, 10)
+		var near_size := shifted.get_viewport_half_extents()
+		var far_size := shifted.get_far_plane_half_extents()
+		result.append_array([shifted.get_aspect(), shifted.get_fov(), shifted.get_lod_multiplier(),
+			shifted.get_pixels_per_meter(917), near_size.x, near_size.y, far_size.x, far_size.y])
 		print("MATH_REF ", JSON.stringify(result, "", true, true))
 	quit()

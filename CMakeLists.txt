@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "Select the MSVC runtime library." FORCE)
 
-project(gode VERSION 2.4.9 LANGUAGES C CXX)
+project(gode VERSION 2.5.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_CONFIGURATION_TYPES)
 	if(NOT CMAKE_BUILD_TYPE)
@@ -112,18 +112,14 @@ if(GODE_RUN_CODEGEN)
 	file(GLOB GODE_CODEGEN_TEMPLATE_INPUTS CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/templates/*.jinja2"
 	)
+	file(GLOB GODE_CODEGEN_MATH_INPUTS CONFIGURE_DEPENDS
+		"${CMAKE_CURRENT_SOURCE_DIR}/generator/*.ts"
+	)
 	set(GODE_CODEGEN_INPUTS
 		${GODE_CODEGEN_PYTHON_INPUTS}
 		${GODE_CODEGEN_TEMPLATE_INPUTS}
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/requirements.txt"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/vectors.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/math_values.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/geometry.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/rotations.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/transforms.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/projection.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/color.ts"
-		"${CMAKE_CURRENT_SOURCE_DIR}/generator/okhsl.ts"
+		${GODE_CODEGEN_MATH_INPUTS}
 		"${GODOT_CPP_DIR}/include/godot_cpp/variant/color_names.inc.hpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/generator/compile_vectors.cjs"
 		"${_GODE_EXTENSION_API_JSON}"
@@ -144,7 +140,7 @@ if(GODE_RUN_CODEGEN)
 	set(_GODE_CODEGEN_STAMP_DIR "${CMAKE_BINARY_DIR}/CMakeFiles/gode-codegen")
 	set(_GODE_CODEGEN_STAMP_FILE "${_GODE_CODEGEN_STAMP_DIR}/input.sha256")
 	set(_GODE_SHOULD_RUN_CODEGEN TRUE)
-	if(EXISTS "${_GODE_CODEGEN_STAMP_FILE}")
+	if(EXISTS "${_GODE_CODEGEN_STAMP_FILE}" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/include/generated/vector_source.gen.h")
 		file(READ "${_GODE_CODEGEN_STAMP_FILE}" _GODE_PREVIOUS_CODEGEN_INPUT_HASH)
 		if(_GODE_PREVIOUS_CODEGEN_INPUT_HASH STREQUAL _GODE_CODEGEN_INPUT_HASH)
 			set(_GODE_SHOULD_RUN_CODEGEN FALSE)
@@ -391,12 +387,8 @@ add_library(gode_runtime SHARED ${GODE_RUNTIME_SOURCES})
 set_target_properties(gode_runtime PROPERTIES OUTPUT_NAME "gode_runtime")
 gode_configure_extension_target(gode_runtime "${GODE_RUNTIME_OUTPUT_DIR}")
 if(GODE_UNITY_GENERATED_BINDINGS AND GODE_GENERATED_SOURCES)
-	# Include the binding layout in the unity sources themselves. Old MSVC builds
-	# can lack dependencies on generated headers when the toolchain locale changes.
-	file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/generator/templates/builtin_binding.h.jinja2" GODE_BUILTIN_ABI)
 	set_target_properties(gode_runtime PROPERTIES
 		UNITY_BUILD ON
-		UNITY_BUILD_CODE_BEFORE_INCLUDE "// Gode builtin layout ${GODE_BUILTIN_ABI}"
 		UNITY_BUILD_BATCH_SIZE "${GODE_UNITY_GENERATED_BATCH_SIZE}"
 	)
 	if(GODE_MANUAL_SOURCES)

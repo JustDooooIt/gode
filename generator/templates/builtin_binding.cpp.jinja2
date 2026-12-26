@@ -295,10 +295,6 @@ Napi::Value {{ class_name }}Binding::operator_{{ op_group.name }}(const Napi::Ca
         if ({{ overload.arguments[0].match_expr }}) match = true;
         
         if (match) {
-             {% if class_name in ["PackedVector2Array", "PackedVector3Array"] and op_group.name == "multiply" %}
-             auto transform = arg.As<Napi::Object>();
-             return transform.Get(Napi::Symbol::For(info.Env(), "gode.inverseTransform")).As<Napi::Function>().Call(transform, {info.This()});
-             {% else %}
              {% for arg in overload.arguments %}
              {{ arg.type_cpp }} {{ arg.name }} = gode::napi_to_godot<{{ arg.type_cpp }}>(info[0]);
              if (info.Env().IsExceptionPending()) {
@@ -314,7 +310,6 @@ Napi::Value {{ class_name }}Binding::operator_{{ op_group.name }}(const Napi::Ca
                  return info.Env().Null();
              }
              return gode::godot_to_napi(info.Env(), res);
-             {% endif %}
         }
     }
     {% endif %}

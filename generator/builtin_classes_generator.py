@@ -1,6 +1,6 @@
 import json
-import re
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -23,8 +23,6 @@ from .utils.type_mappings import (
 )
 
 VECTOR_TYPES = {f"Vector{n}{suffix}" for n in (2, 3, 4) for suffix in ("", "i")}
-
-
 MATH_TYPES = VECTOR_TYPES | set("Rect2 Rect2i AABB Plane Basis Transform2D Transform3D Projection Quaternion Color".split())
 
 
@@ -74,7 +72,7 @@ class BuiltinClassGenerator(CodeGenerator):
         api_data = load_extension_api_json(required_keys=("builtin_classes",))
             
         # Bundle the implementation with the extension, including exported games.
-        self.generate_math_values(api_data["builtin_classes"])
+        self.generate_math_values(api_data)
 
         # Collect refcounted classes
         refcounted_classes = set()
@@ -356,40 +354,63 @@ class BuiltinClassGenerator(CodeGenerator):
             source_file = source_rel_path
             self.render('builtin_binding.cpp.jinja2', context, source_file, 'src_dir')
 
+    def generate_math_values(self, api_data):
+        def argument_types(method):
+            return [
+                arg["type"] + ("?" if "default_value" in arg else "")
+                for arg in method.get("arguments", [])
+            ]
 
-    def generate_math_values(self, classes):
+        variants = next(enum for enum in api_data["global_enums"] if enum["name"] == "Variant.Type")
+        ids = {item["name"]: item["value"] for item in variants["values"]}
+        type_ids = {name: ids["TYPE_" + name.upper()] for name in sorted(MATH_TYPES)}
         signatures = {}
-        for cls in classes:
-            if cls["name"] in VECTOR_TYPES:
-                signatures[cls["name"]] = {
-                    m["name"]: [a["type"] + ("?" if "default_value" in a else "")
-                                for a in m.get("arguments", [])]
-                    for m in cls.get("methods", [])
-                }
-        root = Path(__file__).resolve().parent
-        source = subprocess.check_output(
-            ["node", str(root / "compile_vectors.cjs")], cwd=root, encoding="utf-8")
         specs = {}
-        for cls in classes:
-            if cls["name"] not in MATH_TYPES - VECTOR_TYPES:
-                continue
-            specs[cls["name"]] = {
-                "ctors": [[a["type"] for a in c.get("arguments", [])] for c in cls["constructors"]],
-                "methods": {m["name"]: [[a["type"] + ("?" if "default_value" in a else "")
-                                          for a in m.get("arguments", [])], m["is_static"]] for m in cls["methods"]},
-                "ops": [[builtin_operator_method_name(o["name"]), o.get("right_type")] for o in cls["operators"]
-                        if o["name"] not in ("in", "not")],
-            }
+        for cls in api_data["builtin_classes"]:
+            name = cls["name"]
+            if name in VECTOR_TYPES:
+                signatures[name] = {m["name"]: argument_types(m) for m in cls["methods"]}
+            elif name in MATH_TYPES:
+                specs[name] = {
+                    "ctors": [argument_types(c) for c in cls["constructors"]],
+                    "methods": {m["name"]: [argument_types(m), m["is_static"]] for m in cls["methods"]},
+                    "ops": [
+                        [builtin_operator_method_name(op["name"]), op.get("right_type")]
+                        for op in cls["operators"] if op["name"] not in ("in", "not")
+                    ],
+                }
+
+        root = Path(__file__).resolve().parent
         cpp = Path(os.environ.get("GODOT_CPP_DIR") or root.parent / "third/godot-cpp")
         colors = (cpp / "include/godot_cpp/variant/color_names.inc.hpp").read_text(encoding="utf-8")
-        palette = {k.replace("_", ""): int(v, 16) for k, v in re.findall(r'"(\w+)", Color::hex\(0x(\w+)\)', colors)}
-        source = source.replace("__MATH_SPEC__", json.dumps(specs)).replace("__PALETTE__", json.dumps(palette))
+        palette = {
+            name.replace("_", ""): int(value, 16)
+            for name, value in re.findall(r'"(\w+)",\s*Color::hex\(0x([0-9a-fA-F]+)\)', colors)
+        }
+        if not palette:
+            raise ValueError("No named colors found in godot-cpp color_names.inc.hpp")
+        try:
+            source = subprocess.check_output(
+                ["node", str(root / "compile_vectors.cjs")], cwd=root, encoding="utf-8"
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("Install Node.js 24 to generate Gode math bindings") from exc
+
+        for token, data in (("__MATH_IDS__", type_ids), ("__MATH_SPEC__", specs), ("__PALETTE__", palette)):
+            if source.count(token) != 1:
+                raise ValueError(f"Expected a single {token} placeholder in the math bundle")
+            source = source.replace(token, json.dumps(data, separators=(",", ":")))
         script = "(function() {\n" + source + "\nreturn makeVectors; })()"
-        # Split literals to stay below MSVC's individual string limit.
-        def literal(s):
-            return "\n".join(json.dumps(s[i:i+4000]) for i in range(0,len(s),4000))
+
+        # Use separate array entries for the bundle to respect MSVC's limit on
+        # the size of both individual and concatenated string literals.
+        def literals(text, separator):
+            return separator.join(json.dumps(text[i:i + 4000]) for i in range(0, len(text), 4000))
+
+        signature_json = json.dumps(signatures, separators=(",", ":"))
         self.write_file_if_changed(
             os.path.join(self.output_dirs["include_dir"], "vector_source.gen.h"),
-            "#pragma once\nstatic constexpr const char *vector_source[] = {\n" + literal(script).replace("\n", ",\n") + "}" +
-            ";\nstatic constexpr char vector_signatures[] =\n" +
-            literal(json.dumps(signatures, separators=(",",":"))) + ";\n")
+            "#pragma once\nstatic constexpr const char *vector_source[] = {\n"
+            + literals(script, ",\n") + "};\nstatic constexpr char vector_signatures[] =\n"
+            + literals(signature_json, "\n") + ";\n",
+        )
