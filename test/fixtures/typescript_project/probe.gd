@@ -58,12 +58,19 @@ export default class Root extends Node {
 
 func verify_live_identity() -> void:
 	var path := "res://scripts/identity/house.ts"
-	var source := """import { Node, type Signal } from "godot";
+	var source := """import { Node, type Signal, Transform3D } from "godot";
 const saved = globalThis as any;
+class Data {
+    value = 42;
+    label(): string { return "old"; }
+}
 export default class House extends Node {
     ping!: Signal<() => void>;
     @Export() height: number = 4;
+    @Export() placement: Transform3D = new Transform3D();
     columns = new Map<string, number>();
+    data = new Data();
+    list = [new Data()];
     count = 0;
     flag = false;
     text = "";
@@ -76,11 +83,17 @@ export default class House extends Node {
         this.height = 50;
         this.columns.set("x", 7);
         saved.house = this;
+        saved.data = this.data;
         saved.lookup = new Map([[this, this.columns]]);
         saved.keys = new Set([this]);
         saved.callback = this.callback;
         saved.signal = this.ping;
         this.ping.connect(this.callback);
+    }
+    same_data(): boolean { return this.data === saved.data; }
+    updated_data(): boolean {
+        return this.data instanceof Data && this.list[0] instanceof Data &&
+            this.data.label() === "new" && typeof this.list[0].value === "string";
     }
     verify(): boolean {
         this.ping.emit();
@@ -101,10 +114,18 @@ export default class House extends Node {
 	var node := Node.new()
 	node.set_script(script)
 	node.call("capture")
+	var properties := script.get_script_property_list().filter(func(row): return row.name == "placement")
+	check(properties.size() == 1 and properties[0].type == TYPE_TRANSFORM3D, "Transform3D export type was lost")
+	var placement := Transform3D(Basis.IDENTITY, Vector3(1, 2, 3))
+	node.set("placement", placement)
+	check(script.reload(true) == OK and node.call("same_data"), "Unchanged module reset a class instance")
+	source = source.replace("value = 42;", 'value = "edited";').replace('return "old";', 'return "new";')
 	source = source.replace("return 1;", "return 2;").replace("+= this.version()", "+= 100")
 	source = source.replace("changed: number = 3", "changed: string = 'reset'").replace("flag = false", "flag = true").replace('text = ""', 'text = "new"').replace("null = null", "null = 9")
 	write_file(path, source)
 	check(script.reload(true) == OK and node.call("verify"), "Identity, retained values or signal dispatch changed")
+	check(node.call("updated_data"), "A field or array kept the obsolete class prototype")
+	check(node.get("placement") == placement, "Reload replaced a compatible Transform3D export")
 	check(script.reload(false) == OK and node.call("hard"), "Hard reload must reset fields on the same wrapper")
 	node.free()
 

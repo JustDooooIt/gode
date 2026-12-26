@@ -781,7 +781,11 @@ function describe(ctor) {
     if (!Object.hasOwn(cls, descriptor)) throw Error('Missing reload metadata for ' + cls.name + ', rebuild and restart');
     const info = JSON.parse(cls[descriptor]);
     if (info.private) throw Error(info.owner + ' has native #private members, restart required');
-    for (const [name, shape] of info.fields) fields.set(name, shape && info.owner + ':' + shape);
+    for (const [name, shape, dependsOnClass] of info.fields) {
+      // Only retain values containing ordinary project class instances while
+      // their declaring module and its linked dependencies are still reused.
+      fields.set(name, shape && (dependsOnClass ? cls : info.owner + ':' + shape));
+    }
   }
   return {fields, nativeBase};
 }
@@ -791,10 +795,21 @@ function check(oldClass, nextClass) {
 }
 const path = require('path'), vm = require('vm'), fs = require('fs');
 const blocked = new Set(), graph = new WeakMap(), rejected = new Map();
-const canonical = file => path.normalize(file.replace(/\?gode_gen=\d+$/, '')).replaceAll('\\', '/');
+const canonical = file => {
+  file = file.replace(/\?gode_gen=\d+$/, '');
+  if (file.startsWith('file://')) file = require('url').fileURLToPath(file);
+  if (!file.startsWith('res://') && !file.startsWith('user://')) file = path.normalize(file);
+  return file.replaceAll('\\', '/');
+};
 const source = (file, fallback) => blocked.has(file) && global.__gode_esm_source_cache.has(file)
   ? global.__gode_esm_source_cache.get(file) : fallback();
 let groups, active;
+function reset() {
+  if (active) throw Error('Cannot invalidate modules during script reload');
+  groups = undefined;
+  blocked.clear();
+  rejected.clear();
+}
 function plan(entries) {
   if (active) throw Error('Nested script reload');
   const disk = new Map(), edges = new Map(), changes = new Set();
@@ -813,7 +828,12 @@ function plan(entries) {
     if (code && code !== cache.get(file)) {
       const candidate = new vm.SourceTextModule(code, {identifier: file});
       for (const spec of candidate.dependencySpecifiers) {
-        if (spec.startsWith('.')) imports.add(canonical(path.resolve(path.dirname(file), spec)));
+        if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
+        const scheme = file.match(/^(?:res|user):\/\//)?.[0];
+        const dep = scheme
+          ? scheme + path.posix.join(path.posix.dirname(file.slice(scheme.length)), spec)
+          : path.resolve(path.dirname(file), spec);
+        imports.add(canonical(dep));
       }
     }
     for (const child of imports) inspect(child);
@@ -912,11 +932,16 @@ function migrate(ctor, obj, owner, keepState, exported, kept, id) {
   for (const [name, shape] of old) {
     if (!Object.hasOwn(descriptors, name)) continue;
     if (keepState && next.has(name)) {
-      if (exports.has(name) ? allowed.has(name) : shape && shape === next.get(name)) {
+      const nextShape = next.get(name);
+      const classBound = typeof shape === 'function' || typeof nextShape === 'function';
+      const compatible = exports.has(name)
+        ? allowed.has(name) && (!classBound || shape === nextShape)
+        : shape && shape === nextShape;
+      if (compatible) {
         retained.set(name, descriptors[name].value);
         continue;
       }
-      const reason = !shape || !next.get(name) ? 'unknown type' : 'incompatible declaration';
+      const reason = classBound ? 'project class reloaded' : !shape || !nextShape ? 'unknown type' : 'incompatible declaration';
       console.warn('[Gode reload] ' + ctor.name + '.' + name + ' reset: ' + reason);
     }
     if (!Reflect.deleteProperty(obj, name)) throw Error('Cannot replace ' + name);
@@ -947,7 +972,7 @@ function migrate(ctor, obj, owner, keepState, exported, kept, id) {
 }
 const values = new WeakMap();
 global.__gode_reload = {
-  reconstruct, migrate, snapshot, restore, check, graph, source, plan, begin, finish,
+  reconstruct, migrate, snapshot, restore, check, graph, source, plan, begin, finish, reset,
   has: (obj, key) => values.get(obj)?.has(key),
   get: (obj, key) => values.get(obj)?.get(key)
 };
@@ -1059,6 +1084,7 @@ global.__gode_reload = {
 		   "  return _gode_is_virtual_path(p) || normalized.includes('/.gode/build/typescript/');"
 		   "};"
 		   "global.__gode_invalidate_esm_module = function(filepath) {"
+		   "  global.__gode_reload.reset();"
 		   "  global.__gode_esm_cache.clear();"
 		   "  global.__gode_esm_pending.clear();"
 		   "  global.__gode_esm_pending_source.clear();"

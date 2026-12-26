@@ -940,7 +940,7 @@
 		const result = new Map();
 		const unknown = Symbol();
 		// Bound expansion even for large branching or recursive project types.
-		let remaining;
+		let remaining, dependsOnClass;
 		function signature(type, stack = []) {
 			if (type?.isThisType) type = type.getConstraint();
 			if (--remaining < 0 || !type || stack.length > 16 || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown |
@@ -952,6 +952,12 @@
 			if (!(type.flags & ts.TypeFlags.Object)) return label;
 			const declaration = type.symbol?.declarations?.[0];
 			const source = declaration && normalizePath(declaration.getSourceFile().fileName);
+			// A project class is recreated when its module is evaluated again.
+			// Plain JS objects keep the old prototype, unlike attached Godot scripts.
+			if (declaration && (ts.isClassDeclaration(declaration) || ts.isClassExpression(declaration)) &&
+					!declaration.getSourceFile().isDeclarationFile && !isGodotScriptClass(ts, program, declaration)) {
+				dependsOnClass = true;
+			}
 			if (declaration && (ts.isClassDeclaration(declaration) || source.includes("/addons/gode/types/") ||
 					program.isSourceFileDefaultLibrary(declaration.getSourceFile()) || source.includes("/tsc/lib/lib."))) {
 				return [source, label, checker.getTypeArguments(type).map(child)];
@@ -978,12 +984,13 @@
 				if (m.type && ts.isTypeReferenceNode(m.type) && m.type.typeName.text === "Signal" && !m.initializer) continue;
 				let shape = null;
 				remaining = 512;
+				dependsOnClass = false;
 				try {
 					shape = JSON.stringify(signature(checker.getTypeAtLocation(m)));
 				} catch (error) {
 					if (error !== unknown) throw error;
 				}
-				info.fields.push([m.name.text, shape]);
+				info.fields.push(dependsOnClass ? [m.name.text, shape, true] : [m.name.text, shape]);
 			}
 			result.set(node.pos, info);
 		}

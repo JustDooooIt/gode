@@ -3,6 +3,7 @@
 #include "runtime/value_convert.h"
 #include "script/script_instance.h"
 #include "script/script_instance_info.h"
+#include "script/typescript_compile_service.h"
 #include "script/typescript_language.h"
 #include "script/typescript_script.h"
 #include <v8-isolate.h>
@@ -17,8 +18,6 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <algorithm>
 #include <functional>
-#include <godot_cpp/classes/project_settings.hpp>
-#include "script/typescript_compile_service.h"
 #include <exception>
 #include <vector>
 
@@ -411,11 +410,6 @@ bool with_reload_runtime(F callback) {
 	}
 }
 
-String module_file(TypeScriptScript *script) {
-	String output = "res://.gode/build/typescript/" + script->get_path().trim_prefix("res://").get_basename() + ".js";
-	return ProjectSettings::get_singleton()->globalize_path(output);
-}
-
 } // namespace
 
 Error TypeScriptScript::_reload(bool p_keep_state) {
@@ -442,6 +436,15 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 	if (!compiled) return Error::ERR_INVALID_PARAMETER;
 	if (!NodeRuntime::is_running()) NodeRuntime::init_once();
 
+	// Validate both the currently loaded chain and the one produced by preflight.
+	auto inheritance_depth = [](TypeScriptScript *script) {
+		HashSet<TypeScriptScript *> seen;
+		for (auto *base = script; base; base = base->imported_base.ptr()) {
+			if (seen.has(base)) return 0;
+			seen.insert(base);
+		}
+		return static_cast<int>(seen.size());
+	};
 	struct Pending {
 		Ref<TypeScriptScript> script;
 		int depth;
@@ -452,8 +455,8 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 	std::vector<Pending> batch;
 	for (TypeScriptScript *script : live_scripts) {
 		if (script->get_path().is_empty() || !script->source_code_loaded) continue;
-		int depth = 0;
-		for (TypeScriptScript *base = script; base; base = base->imported_base.ptr()) ++depth;
+		const int depth = inheritance_depth(script);
+		if (!depth) return Error::ERR_CYCLIC_LINK;
 		String code = script->source_code;
 		if (p_from_disk || !roots.has(script)) {
 			String disk = FileAccess::get_file_as_string(script->get_path());
@@ -471,10 +474,12 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 		for (uint32_t i = 0; i < batch.size(); ++i) {
 			auto &p = batch[i];
 			auto entry = Napi::Object::New(env);
-			entry.Set("file", module_file(p.script.ptr()).utf8().get_data());
+			entry.Set("file", typescript_module_file(p.script->get_path()).utf8().get_data());
 			entry.Set("root", p.requested);
 			entry.Set("dirty", p.script->is_dirty || p.candidate != p.script->source_code);
-			if (p.script->imported_base.is_valid()) entry.Set("base", module_file(p.script->imported_base.ptr()).utf8().get_data());
+			if (p.script->imported_base.is_valid()) {
+				entry.Set("base", typescript_module_file(p.script->imported_base->get_path()).utf8().get_data());
+			}
 			entries.Set(i, entry);
 		}
 		auto planned = runtime.Get("plan").As<Napi::Function>().Call({ entries }).As<Napi::Array>();
@@ -546,17 +551,11 @@ Error TypeScriptScript::reload_batch(const Array &p_scripts, bool p_keep_state, 
 		// The candidate may have changed its base since the initial snapshot.
 		if (ok) {
 			for (auto i : members) {
-				int depth = 0;
-				HashSet<TypeScriptScript *> seen;
-				for (auto *base = batch[i].script.ptr(); base; base = base->imported_base.ptr()) {
-					if (seen.has(base)) {
-						ok = false;
-						break;
-					}
-					seen.insert(base);
-					++depth;
+				batch[i].depth = inheritance_depth(batch[i].script.ptr());
+				if (!batch[i].depth) {
+					ok = false;
+					break;
 				}
-				batch[i].depth = depth;
 			}
 			std::stable_sort(members.begin(), members.end(), [&](uint32_t a, uint32_t b) {
 				return batch[a].depth < batch[b].depth;

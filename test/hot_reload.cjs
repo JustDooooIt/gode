@@ -60,6 +60,7 @@ try {
         ({file: file(name), root: true, dirty: name === 'separate'}));
     assert.deepEqual(reload.plan(entries), [[0,1,2],[3]]);
     reload.begin(0);
+    assert.throws(() => reload.reset(), /during script reload/);
     global.__gode_esm_source_cache.set(file('base'), sources.base);
     reload.finish(false);
     assert.equal(reload.source(file('base'), () => 'new'), 'export const x=1');
@@ -74,5 +75,23 @@ try {
     fs.writeFileSync(file('base'), 'export const x=3');
     reload.plan(entries);
     assert.equal(reload.begin(0), true);
+    reload.finish(false);
+    reload.reset();
+    assert.equal(reload.source(file('base'), () => 'new'), 'new');
+    reload.plan(entries);
+    assert.equal(reload.begin(0), true);
     reload.finish(true);
 } finally { fs.rmSync(folder, {recursive: true}); }
+
+// Godot virtual paths retain their scheme even on Windows. A new relative
+// import must link the matching script and dirty dependency in the same group.
+const readFile = fs.readFileSync;
+try {
+    for (const scheme of ['res://', 'user://']) {
+        const root = scheme + 'scripts/main.js', dep = scheme + 'common.js';
+        fs.readFileSync = file => file === root ? "import '../common.js'" : 'export {}';
+        const entries = [{file: root, root: true}, {file: dep, dirty: true}];
+        assert.deepEqual(reload.plan(entries), [[0, 1]]);
+        assert.equal(entries[0].file, root);
+    }
+} finally { fs.readFileSync = readFile; }
