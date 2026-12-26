@@ -44,7 +44,9 @@ Napi::Value read_project_directory(const Napi::CallbackInfo &info) {
 	return godot_to_napi(info.Env(), entries);
 }
 
-godot::Dictionary invoke_typescript_compiler(const char *function_name, const godot::Variant &argument, bool collect_sources) {
+enum class CompilerOperation { CollectSources, CompileProject };
+
+godot::Dictionary invoke_typescript_compiler(CompilerOperation operation, const godot::Variant &argument) {
 	auto *isolate = NodeRuntime::isolate;
 	auto napi_environment = NodeRuntime::napi_environment;
 	v8::HandleScope handle_scope(isolate);
@@ -53,6 +55,8 @@ godot::Dictionary invoke_typescript_compiler(const char *function_name, const go
 	v8::Context::Scope context_scope(context);
 	v8::TryCatch try_catch(isolate);
 
+	const bool collect_sources = operation == CompilerOperation::CollectSources;
+	const char *function_name = collect_sources ? "__gode_collect_typescript_project_sources" : "__gode_compile_typescript_project";
 	v8::Local<v8::String> fn_name = v8::String::NewFromUtf8(isolate, function_name).ToLocalChecked();
 	v8::Local<v8::Value> fn_val;
 	if (!context->Global()->Get(context, fn_name).ToLocal(&fn_val) || !fn_val->IsFunction()) {
@@ -91,21 +95,36 @@ godot::Dictionary invoke_typescript_compiler(const char *function_name, const go
 	return converted;
 }
 
-godot::Dictionary call_typescript_compiler(const char *function_name, const godot::Variant &argument, bool collect_sources = false) {
+size_t used_heap_bytes(v8::Isolate *isolate) {
+	v8::HeapStatistics stats;
+	isolate->GetHeapStatistics(&stats);
+	return stats.used_heap_size();
+}
+
+godot::Dictionary call_typescript_compiler(CompilerOperation operation, const godot::Variant &argument) {
 	if (!NodeRuntime::is_running()) {
 		NodeRuntime::init_once();
 	}
-	if (NodeRuntime::napi_environment == nullptr) {
+	if (!NodeRuntime::isolate || !NodeRuntime::napi_environment) {
 		return make_typescript_compile_failure("Node runtime is not ready for TypeScript compilation.");
 	}
 
 	auto *isolate = NodeRuntime::isolate;
 	v8::Locker locker(isolate);
 	v8::Isolate::Scope isolate_scope(isolate);
-	godot::Dictionary result = invoke_typescript_compiler(function_name, argument, collect_sources);
-	// Release the full project's temporary ASTs after the compiler handles expire.
-	// Source discovery also runs on cache hits and must stay cheap.
-	if (!collect_sources) {
+	// Source discovery also runs on cache hits. Leave the shared isolate alone.
+	if (operation == CompilerOperation::CollectSources) {
+		return invoke_typescript_compiler(operation, argument);
+	}
+
+	// A full project can leave large, short-lived ASTs on the same heap as game
+	// scripts. Wait for the compiler's HandleScope to close and only request a
+	// synchronous collection when this call grew the heap substantially.
+	constexpr size_t min_growth = 64 * 1024 * 1024;
+	const size_t before = used_heap_bytes(isolate);
+	godot::Dictionary result = invoke_typescript_compiler(operation, argument);
+	const size_t after = used_heap_bytes(isolate);
+	if (after > before && after - before >= min_growth) {
 		isolate->LowMemoryNotification();
 	}
 	return result;
@@ -114,11 +133,11 @@ godot::Dictionary call_typescript_compiler(const char *function_name, const godo
 } // namespace
 
 godot::Dictionary NodeRuntime::compile_typescript_project(const godot::Array &files) {
-	return call_typescript_compiler("__gode_compile_typescript_project", files);
+	return call_typescript_compiler(CompilerOperation::CompileProject, files);
 }
 
 godot::Dictionary NodeRuntime::collect_typescript_project_sources(const godot::String &project_root) {
-	return call_typescript_compiler("__gode_collect_typescript_project_sources", project_root, true);
+	return call_typescript_compiler(CompilerOperation::CollectSources, project_root);
 }
 
 } // namespace gode
