@@ -1,7 +1,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const bundled = path.resolve(__dirname, "../example/addons/gode/tsc/lib/typescript.js");
-const source = fs.readFileSync(path.join(__dirname, "vectors.ts"), "utf8");
+const read = file => fs.readFileSync(path.join(__dirname, file + ".ts"), "utf8");
+const source = read("vectors").replace("/* MATH_MODULES */", () =>
+    ["math_values", "geometry", "rotations", "transforms", "projection", "color", "okhsl"].map(read).join("\n"));
 // Static CI can generate bindings before the project's TS compiler is installed.
 const {stripTypeScriptTypes} = require("node:module");
 if (!fs.existsSync(bundled) && stripTypeScriptTypes) {

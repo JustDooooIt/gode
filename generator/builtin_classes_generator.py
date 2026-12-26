@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import subprocess
 from pathlib import Path
@@ -10,7 +11,6 @@ from .utils.binding_policy import (
     method_conflicts_with_builtin_member,
     variant_operator_enum_name,
 )
-from .utils.builtin_compat import builtin_member_compat, builtin_method_compat
 from .utils.string_utils import sanitize_method_name, to_snake_case
 from .utils.type_mappings import (
     GENERATED_BUILTIN_TYPES,
@@ -23,6 +23,9 @@ from .utils.type_mappings import (
 )
 
 VECTOR_TYPES = {f"Vector{n}{suffix}" for n in (2, 3, 4) for suffix in ("", "i")}
+
+
+MATH_TYPES = VECTOR_TYPES | set("Rect2 Rect2i AABB Plane Basis Transform2D Transform3D Projection Quaternion Color".split())
 
 
 def napi_match_expr(type_name, index, allow_number_for_int=True):
@@ -66,57 +69,12 @@ def napi_match_expr(type_name, index, allow_number_for_int=True):
     return f"{value}.IsObject()"
 
 
-# Map of classes and their direct fields (vs properties accessed via methods)
-DIRECT_FIELDS = {
-    'Vector2': ['x', 'y'],
-    'Vector2i': ['x', 'y'],
-    'Vector3': ['x', 'y', 'z'],
-    'Vector3i': ['x', 'y', 'z'],
-    'Vector4': ['x', 'y', 'z', 'w'],
-    'Vector4i': ['x', 'y', 'z', 'w'],
-    'Rect2': ['position', 'size'],
-    'Rect2i': ['position', 'size'],
-    'Quaternion': ['x', 'y', 'z', 'w'],
-    'Color': ['r', 'g', 'b', 'a'],
-    'Plane': ['normal', 'd', 'x', 'y', 'z'],
-    'AABB': ['position', 'size'],
-    'Basis': ['rows'],
-    'Transform2D': ['columns'], # Transform2D exposes columns[3]
-    'Transform3D': ['basis', 'origin'],
-    'Projection': ['columns'],
-}
-
-# Special mapping for members that are fields but need index access or name mapping
-FIELD_MAPPING = {
-    'Basis': {
-        'x': {'get': 'get_column(0)', 'set': 'set_column(0, {value})'},
-        'y': {'get': 'get_column(1)', 'set': 'set_column(1, {value})'},
-        'z': {'get': 'get_column(2)', 'set': 'set_column(2, {value})'},
-    },
-    'Transform2D': {
-        'x': 'columns[0]',
-        'y': 'columns[1]',
-        'origin': 'columns[2]',
-    },
-    'Projection': {
-        'x': 'columns[0]',
-        'y': 'columns[1]',
-        'z': 'columns[2]',
-        'w': 'columns[3]',
-    },
-    'Plane': {
-        'x': 'normal.x',
-        'y': 'normal.y',
-        'z': 'normal.z',
-    }
-}
-
 class BuiltinClassGenerator(CodeGenerator):
     def run(self):
         api_data = load_extension_api_json(required_keys=("builtin_classes",))
             
         # Bundle the implementation with the extension, including exported games.
-        self.generate_vectors(api_data["builtin_classes"])
+        self.generate_math_values(api_data["builtin_classes"])
 
         # Collect refcounted classes
         refcounted_classes = set()
@@ -140,6 +98,10 @@ class BuiltinClassGenerator(CodeGenerator):
             
             js_class_name = get_js_class_name(class_name)
             
+            # JS values only need the native constructor identity, constants and enums.
+            if class_name in MATH_TYPES:
+                builtin_class = {k: builtin_class[k] for k in ("name", "constants", "enums") if k in builtin_class}
+
             # Prepare context for the template
             methods = builtin_class.get('methods', [])
             vararg_methods = []
@@ -161,7 +123,6 @@ class BuiltinClassGenerator(CodeGenerator):
                 for member in builtin_class['members']:
                      member_names.add(member['name'])
 
-            problematic_methods = {'rotated'}
             
             # Filter out methods that conflict with member getters/setters
             filtered_methods = []
@@ -174,24 +135,14 @@ class BuiltinClassGenerator(CodeGenerator):
             
             for method in methods:
                 method['name_cpp'] = sanitize_method_name(method['name'])
-                if class_name in ['AABB', 'Plane'] and method['name'] in ['intersects_segment', 'intersects_ray', 'intersect_3']:
-                    method['name_cpp'] = method['name'] + '_bind'
-
-                compat = builtin_method_compat(class_name, method['name'])
-                if compat:
-                    method['custom_function'] = compat['function']
-                    dependencies.add(compat['include'])
-                
                 # Extract return type from return_value if present
                 if 'return_value' in method:
                     method['return_type'] = method['return_value']['type']
                 
                 # Handle overloads
-                is_overloaded = method_counts[method['name']] > 1 or method['name'] in problematic_methods
+                is_overloaded = method_counts[method['name']] > 1
                 
-                if method['name'] == 'rotated' and class_name == 'Basis':
-                    method['cast_signature'] = "static_cast<godot::Basis (godot::Basis::*)(const godot::Vector3 &, godot::EulerOrder) const>"
-                elif is_overloaded:
+                if is_overloaded:
                     # Generate signature
                     ret_type = method.get('return_type', 'void')
                     ret_meta = ''
@@ -236,43 +187,11 @@ class BuiltinClassGenerator(CodeGenerator):
                 for member in builtin_class['members']:
                     member_name = member['name']
                     
-                    # Determine if it's a direct field or property access
-                    is_field = False
-                    mapped_name = member_name
-                    compat = builtin_member_compat(class_name, member_name)
-                    if compat:
-                        dependencies.add(compat['include'])
-                    
-                    if class_name in DIRECT_FIELDS:
-                        if member_name in DIRECT_FIELDS[class_name]:
-                            is_field = True
-                    
-                    get_expr = f"instance.{mapped_name}"
-                    set_expr = f"instance.{mapped_name} = {{value}}"
-                    if class_name in FIELD_MAPPING:
-                         if member_name in FIELD_MAPPING[class_name]:
-                             is_field = True
-                             mapped_name = FIELD_MAPPING[class_name][member_name]
-                             if isinstance(mapped_name, dict):
-                                 get_expr = f"instance.{mapped_name['get']}"
-                                 set_expr = f"instance.{mapped_name['set']}"
-                                 mapped_name = member_name
-                             else:
-                                 get_expr = f"instance.{mapped_name}"
-                                 set_expr = f"instance.{mapped_name} = {{value}}"
-                    
                     member_data = {
                         'name': member_name,
-                        'mapped_name': mapped_name,
-                        'get_expr': get_expr,
-                        'set_expr': set_expr,
                         'type': member['type'],
-                        'type_cpp': get_cpp_type(member['type'], '', refcounted_classes, False),
                         'getter': f"get_{member_name}",
                         'setter': f"set_{member_name}",
-                        'is_field': is_field,
-                        'custom_getter': compat['getter'] if compat else None,
-                        'custom_setter': compat['setter'] if compat else None,
                     }
                     members.append(member_data)
 
@@ -394,7 +313,7 @@ class BuiltinClassGenerator(CodeGenerator):
 
             context = {
                 'js_class_name': js_class_name,
-                'js_vector': class_name in VECTOR_TYPES,
+                'js_math': class_name in MATH_TYPES,
                 'class_name': class_name,
                 'methods': methods,
                 'vararg_methods': vararg_methods,
@@ -438,7 +357,7 @@ class BuiltinClassGenerator(CodeGenerator):
             self.render('builtin_binding.cpp.jinja2', context, source_file, 'src_dir')
 
 
-    def generate_vectors(self, classes):
+    def generate_math_values(self, classes):
         signatures = {}
         for cls in classes:
             if cls["name"] in VECTOR_TYPES:
@@ -450,12 +369,27 @@ class BuiltinClassGenerator(CodeGenerator):
         root = Path(__file__).resolve().parent
         source = subprocess.check_output(
             ["node", str(root / "compile_vectors.cjs")], cwd=root, encoding="utf-8")
+        specs = {}
+        for cls in classes:
+            if cls["name"] not in MATH_TYPES - VECTOR_TYPES:
+                continue
+            specs[cls["name"]] = {
+                "ctors": [[a["type"] for a in c.get("arguments", [])] for c in cls["constructors"]],
+                "methods": {m["name"]: [[a["type"] + ("?" if "default_value" in a else "")
+                                          for a in m.get("arguments", [])], m["is_static"]] for m in cls["methods"]},
+                "ops": [[builtin_operator_method_name(o["name"]), o.get("right_type")] for o in cls["operators"]
+                        if o["name"] not in ("in", "not")],
+            }
+        cpp = Path(os.environ.get("GODOT_CPP_DIR") or root.parent / "third/godot-cpp")
+        colors = (cpp / "include/godot_cpp/variant/color_names.inc.hpp").read_text(encoding="utf-8")
+        palette = {k.replace("_", ""): int(v, 16) for k, v in re.findall(r'"(\w+)", Color::hex\(0x(\w+)\)', colors)}
+        source = source.replace("__MATH_SPEC__", json.dumps(specs)).replace("__PALETTE__", json.dumps(palette))
         script = "(function() {\n" + source + "\nreturn makeVectors; })()"
         # Split literals to stay below MSVC's individual string limit.
         def literal(s):
             return "\n".join(json.dumps(s[i:i+4000]) for i in range(0,len(s),4000))
         self.write_file_if_changed(
             os.path.join(self.output_dirs["include_dir"], "vector_source.gen.h"),
-            "#pragma once\nstatic constexpr char vector_source[] =\n" + literal(script) +
+            "#pragma once\nstatic constexpr const char *vector_source[] = {\n" + literal(script).replace("\n", ",\n") + "}" +
             ";\nstatic constexpr char vector_signatures[] =\n" +
             literal(json.dumps(signatures, separators=(",",":"))) + ";\n")

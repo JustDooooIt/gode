@@ -3,7 +3,7 @@
 #include <godot_cpp/variant/variant.hpp>
 
 namespace gode {
-void init_vector_bridge(Napi::Env env);
+void init_vector_bridge(Napi::Env env, Napi::Object exports);
 void reset_vector_bridge();
 Napi::Function vector_constructor(Napi::Env env, const char *name);
 bool attach_vector(Napi::Object value, Napi::Value owner, const godot::StringName &property);

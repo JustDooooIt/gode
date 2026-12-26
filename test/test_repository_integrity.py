@@ -16,7 +16,7 @@ JS_MAX_SAFE_INTEGER = 9007199254740991
 
 
 @functools.lru_cache(maxsize=1)
-def js_vectors():
+def js_math_values():
 	return json.loads(subprocess.check_output(
 		["node", str(ROOT / "test/vector_values.cjs")], cwd=ROOT, encoding="utf-8"
 	))
@@ -2534,8 +2534,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		self.assertIn("No matching constructor overload for GDArray", array_source)
 		self.assertIn("No matching constructor overload for PackedInt32Array", packed_source)
 		# The Node probe exercises real invalid calls, including arity and BigInt.
-		self.assertEqual(set(js_vectors()), {f"Vector{n}{suffix}" for n in (2, 3, 4) for suffix in ("", "i")})
-		for name in js_vectors():
+		self.assertEqual(set(js_math_values()), set("Rect2 Rect2i AABB Plane Basis Quaternion Transform2D Transform3D Projection Color".split()) | {f"Vector{n}{suffix}" for n in (2, 3, 4) for suffix in ("", "i")})
+		for name in js_math_values():
 			header = ROOT / "include/generated/builtin" / f"{to_snake_case(name)}_binding.gen.h"
 			self.assertNotIn("ObjectWrap", header.read_text(encoding="utf-8"))
 
@@ -2673,11 +2673,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		source = (ROOT / "generator/templates/builtin_binding.cpp.jinja2").read_text(encoding="utf-8")
 		self.assertIn("gode::ConvertedArgTuple", source)
 		self.assertIn("if (!gode::convert_args<0,", source)
-		self.assertIn("auto converted_value = gode::napi_to_godot", source)
 		self.assertIn("if (info.Env().IsExceptionPending())", source)
 		self.assertIn("return info.Env().Undefined();", source)
-		self.assertNotIn("{{ member.custom_setter }}(instance, gode::napi_to_godot", source)
-		self.assertNotIn("replace('{value}', 'gode::napi_to_godot", source)
 
 	def test_javascript_runtime_clears_pending_conversion_exceptions(self):
 		instance_source = (ROOT / "src/script/script_instance.cpp").read_text(encoding="utf-8")
@@ -2839,8 +2836,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 				rf'InstanceMethod\("([^"]+)",\s*&{re.escape(class_name)}Binding::operator_',
 				source,
 			)))
-			if class_name in js_vectors():
-				runtime = sorted(set(expected).intersection(js_vectors()[class_name]["instance"]))
+			if class_name in js_math_values():
+				runtime = sorted(set(expected).intersection(js_math_values()[class_name]["instance"]))
 			if runtime != expected:
 				mismatches.append(f"{class_name} runtime operators expected {expected} got {runtime}")
 
@@ -2938,8 +2935,8 @@ class RepositoryIntegrityTests(unittest.TestCase):
 				if f"constructor({params});" not in body:
 					mismatches.append(f"{class_name} constructor({params}) missing dts declaration")
 
-				if class_name in js_vectors():
-					self.assertIn([a["type"] for a in args], js_vectors()[class_name]["constructors"])
+				if class_name in js_math_values():
+					self.assertIn([a["type"] for a in args], js_math_values()[class_name]["constructors"])
 					continue
 				if f"if (info.Length() == {len(args)}" not in source:
 					mismatches.append(f"{class_name} constructor arity {len(args)} missing runtime branch")
@@ -2987,9 +2984,9 @@ class RepositoryIntegrityTests(unittest.TestCase):
 					source_has_method = f'InstanceMethod("{method_name}", &{class_name}Binding::' in source
 					static_prefix = ""
 
-				if class_name in js_vectors():
+				if class_name in js_math_values():
 					kind = "static" if method.get("is_static") else "instance"
-					source_has_method = method_name in js_vectors()[class_name][kind]
+					source_has_method = method_name in js_math_values()[class_name][kind]
 				dts_method_name = member_name(method_name)
 				dts_has_method = re.search(
 					rf"^\s+{static_prefix}{re.escape(dts_method_name)}\(",
@@ -3340,17 +3337,13 @@ class RepositoryIntegrityTests(unittest.TestCase):
 		header = (ROOT / "include/generated/builtin/color_binding.gen.h").read_text(encoding="utf-8")
 		dts = (ROOT / "example/addons/gode/types/godot.d.ts").read_text(encoding="utf-8")
 
-		self.assertIn('#include "runtime/color_okhsl_compat.h"', source)
-		self.assertIn('StaticMethod("from_ok_hsl", &ColorBinding::from_ok_hsl)', source)
-		self.assertIn("return call_builtin_method(&gode::color_okhsl_compat::from_ok_hsl", source)
-		self.assertIn("static Napi::Value from_ok_hsl", header)
+		self.assertIn('vector_constructor(env, "Color")', source)
+		self.assertNotIn("ObjectWrap", header)
+		self.assertIn("from_ok_hsl", js_math_values()["Color"]["static"])
 		self.assertIn("static from_ok_hsl(h: number, s: number, l: number, alpha?: number): Color;", dts)
-
 		for member in ("ok_hsl_h", "ok_hsl_s", "ok_hsl_l"):
-			self.assertIn(f'InstanceAccessor("{member}"', source)
 			self.assertIn(f"{member}: number;", dts)
-			self.assertIn(f"gode::color_okhsl_compat::get_{member}", source)
-			self.assertIn(f"gode::color_okhsl_compat::set_{member}", source)
+			self.assertIn(member, js_math_values()["Color"]["members"])
 
 	def test_generated_dts_singletons_are_instances_not_constructors(self):
 		api = load_extension_api()
