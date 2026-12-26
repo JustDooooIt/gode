@@ -17,6 +17,7 @@
 namespace gode {
 extern Napi::Value godot_to_napi(Napi::Env env, godot::Variant variant);
 extern godot::Variant napi_to_godot(Napi::Value value);
+bool read_math_value(Napi::Value value, godot::Variant::Type type, godot::Variant &out);
 Napi::Value godot_int_to_napi(Napi::Env env, int64_t value);
 Napi::Value godot_uint_to_napi(Napi::Env env, uint64_t value);
 bool godot_array_length_to_uint32(Napi::Env env, int64_t length, const char *context, uint32_t &out_length);
@@ -435,12 +436,6 @@ std::remove_const_t<std::remove_reference_t<T>> napi_to_godot(Napi::Value value)
 			return js_array_to_packed_array<ClearType>(value.As<Napi::Array>());
 		}
 		return napi_to_godot(value);
-	} else if constexpr (std::is_same_v<ClearType, godot::Basis>) {
-		godot::Variant variant = napi_to_godot(value);
-		if (variant.get_type() == godot::Variant::Type::QUATERNION) {
-			return godot::Basis(variant.operator godot::Quaternion());
-		}
-		return variant;
 	} else if constexpr (std::is_enum_v<ClearType>) {
 		return static_cast<ClearType>(napi_to_godot_int64(value));
 	} else if constexpr (is_bitfield_v<ClearType>) {
@@ -455,7 +450,17 @@ std::remove_const_t<std::remove_reference_t<T>> napi_to_godot(Napi::Value value)
 	} else if constexpr (std::is_pointer_v<ClearType> && std::is_base_of_v<godot::Object, std::remove_pointer_t<ClearType>>) {
 		return napi_to_godot_object_pointer<std::remove_pointer_t<ClearType>>(value);
 	} else {
-		// Handle builtin types by calling the non-template napi_to_godot
+		// Godot groups the 16 math types consecutively in Variant::Type.
+		if constexpr (requires { godot::GetTypeInfo<ClearType>::VARIANT_TYPE; }) {
+			constexpr auto type = static_cast<godot::Variant::Type>(godot::GetTypeInfo<ClearType>::VARIANT_TYPE);
+			if constexpr (type >= godot::Variant::VECTOR2 && type <= godot::Variant::COLOR) {
+				godot::Variant variant;
+				if (!read_math_value(value, type, variant)) {
+					return ClearType{};
+				}
+				return variant;
+			}
+		}
 		return napi_to_godot(value);
 	}
 }

@@ -1,6 +1,9 @@
 #include "{{ header_include }}"
 #include "runtime/func_utils.h"
 #include "runtime/value_convert.h"
+{% if js_math %}
+#include "runtime/vector_bridge.h"
+{% endif %}
 #include <cmath>
 #include <godot_cpp/core/object.hpp>
 {% if vararg_header_include %}
@@ -15,6 +18,9 @@ namespace gode {
 Napi::FunctionReference {{ class_name }}Binding::constructor;
 
 Napi::Object {{ class_name }}Binding::init(Napi::Env env, Napi::Object exports) {
+{% if js_math %}
+    Napi::Function func = vector_constructor(env, "{{ class_name }}");
+{% else %}
     Napi::Function func = DefineClass(env, "{{ js_class_name }}", {
         {% for method in methods %}
         {% if method.is_static %}
@@ -38,6 +44,7 @@ Napi::Object {{ class_name }}Binding::init(Napi::Env env, Napi::Object exports) 
         {% endfor %}
     });
 
+{% endif %}
     constructor = Napi::Persistent(func);
     constructor.SuppressDestruct();
 
@@ -63,6 +70,7 @@ Napi::Object {{ class_name }}Binding::init(Napi::Env env, Napi::Object exports) 
     return exports;
 }
 
+{% if not js_math %}
 {{ class_name }}Binding::{{ class_name }}Binding(const Napi::CallbackInfo& info) : Napi::ObjectWrap<{{ class_name }}Binding>(info) {
     Napi::Env env = info.Env();
     if (info.Length() == 0) {
@@ -150,9 +158,6 @@ Napi::Value {{ class_name }}Binding::{{ method.name_cpp }}(const Napi::CallbackI
         {% endfor %}
     };
     {% endif %}
-    {% if method.custom_function %}
-    return call_builtin_method(&{{ method.custom_function }}, info{% if method.has_default_args %}, default_args{% endif %});
-    {% else %}
     {% if method.is_static %}
         {% if method.is_vararg %}
             {% if method.return_type %}
@@ -222,39 +227,18 @@ Napi::Value {{ class_name }}Binding::{{ method.name_cpp }}(const Napi::CallbackI
             {% endif %}
         {% endif %}
     {% endif %}
-    {% endif %}
 }
 {% endfor %}
 
 {% for member in members %}
 Napi::Value {{ class_name }}Binding::{{ member.getter }}(const Napi::CallbackInfo& info) {
-    {% if member.custom_getter %}
-    Napi::Value result = gode::godot_to_napi(info.Env(), {{ member.custom_getter }}(instance));
-    {% elif member.is_field %}
-    Napi::Value result = gode::godot_to_napi(info.Env(), {{ member.get_expr }});
-    {% else %}
     Napi::Value result = gode::call_builtin_method(&godot::{{ class_name }}::{{ member.getter }}, &instance, info);
-    {% endif %}
     gode::bind_builtin_parent_property(result, info.This().As<Napi::Object>(), godot::StringName("{{ member.name }}"));
     return result;
 }
 
 void {{ class_name }}Binding::{{ member.setter }}(const Napi::CallbackInfo& info, const Napi::Value& value) {
-    {% if member.custom_setter %}
-    auto converted_value = gode::napi_to_godot<{{ member.type_cpp }}>(value);
-    if (info.Env().IsExceptionPending()) {
-        return;
-    }
-    {{ member.custom_setter }}(instance, converted_value);
-    {% elif member.is_field %}
-    auto converted_value = gode::napi_to_godot<{{ member.type_cpp }}>(value);
-    if (info.Env().IsExceptionPending()) {
-        return;
-    }
-    {{ member.set_expr | replace('{value}', 'converted_value') }};
-    {% else %}
     gode::call_builtin_method(&godot::{{ class_name }}::{{ member.setter }}, &instance, info, value);
-    {% endif %}
     sync_owner_property();
 }
 {% endfor %}
@@ -337,4 +321,5 @@ Napi::Value {{ class_name }}Binding::operator_{{ op_group.name }}(const Napi::Ca
 {% endif %}
 {% endfor %}
 
+{% endif %}
 } // namespace gode

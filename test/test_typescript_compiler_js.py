@@ -113,6 +113,24 @@ class TypeScriptCompilerScriptTests(unittest.TestCase):
 				f"stderr:\n{completed.stderr}"
 			)
 
+	def test_math_bundle_typechecks_against_generated_bindings(self):
+		self.run_compiler_fixture(
+			r"""
+			const source = require(`${projectRoot}/generator/compile_vectors.cjs`);
+			const declarations = fs.readFileSync(`${projectRoot}/example/addons/gode/types/godot.d.ts`, "utf8");
+			const inputs = `
+				declare const __MATH_SPEC__: any;
+				declare const __MATH_IDS__: Record<string, number>;
+				declare const __PALETTE__: Record<string, number>;`;
+			const files = new Map([
+				["res://tsconfig.json", JSON.stringify({ compilerOptions: { types: [], strict: false, target: "ES2022" } })],
+				["res://addons/gode/types/godot.d.ts", declarations],
+				["res://src/math.ts", inputs + "\n" + source],
+			]);
+			assertOk(runCompiler(files));
+			"""
+		)
+
 	def test_explicit_imports_are_emitted_when_not_discovered_as_roots(self):
 		self.run_compiler_fixture(
 			r"""
